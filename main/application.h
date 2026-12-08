@@ -119,6 +119,9 @@ public:
     void SetAecMode(AecMode mode);
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
+    // Stream an OGG/Opus file from a URL through the notification player.
+    // Thread-safe: the work is scheduled on the main task.
+    void PlayNotificationUrl(const std::string& audio_url);
     AudioService& GetAudioService() { return audio_service_; }
     
     /**

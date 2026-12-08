@@ -1,0 +1,13 @@
+{
+    "manufacturer": "study-ai",
+    "type": "study-epaper-75",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "study-epaper-75",
+            "sdkconfig_append": [
+                "CONFIG_OTA_URL=\"http://192.168.1.66:8003/xiaozhi/ota/\""
+            ]
+        }
+    ]
+}

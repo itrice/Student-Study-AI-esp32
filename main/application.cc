@@ -1204,6 +1204,13 @@ void Application::ConfigureWakeWordForListening() {
 #endif
 }
 
+void Application::PlayNotificationUrl(const std::string& audio_url) {
+    if (audio_url.empty()) {
+        return;
+    }
+    Schedule([this, audio_url]() { StartNotification(audio_url, {}); });
+}
+
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
         ESP_LOGW(TAG, "Ignoring notify message while device is busy");

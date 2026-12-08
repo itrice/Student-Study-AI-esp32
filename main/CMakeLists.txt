@@ -111,6 +111,33 @@ elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_ESP32_LCD)
     set(BOARD_DIR "bread-compact-esp32-lcd")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
     set(BUILTIN_ICON_FONT font_material_symbols_14_1)
+elseif(CONFIG_BOARD_TYPE_RETERMINAL_E1001)
+    set(BOARD_DIR "study-ai/reterminal-e1001")
+    list(APPEND SOURCES
+        "display/epd_display/epd_display_75.cc"
+        "study/study_client.cc"
+        "study/study_controller.cc"
+    )
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+elseif(CONFIG_BOARD_TYPE_STUDY_TFT_18)
+    set(BOARD_DIR "study-ai/study-s3-tft18")
+    list(APPEND SOURCES
+        "study/study_client.cc"
+        "study/study_controller.cc"
+    )
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_16_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
+elseif(CONFIG_BOARD_TYPE_STUDY_EPAPER_75)
+    set(BOARD_DIR "study-ai/study-s3-epaper75")
+    list(APPEND SOURCES
+        "display/epd_display/epd_display_75.cc"
+        "study/study_client.cc"
+        "study/study_controller.cc"
+    )
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
 elseif(CONFIG_BOARD_TYPE_CHD_ESP32S3_BOX)
     set(BOARD_DIR "chd/chd-esp32s3-box")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
@@ -1226,6 +1253,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_driver_tsens
                         esp_app_format
                         app_update
+                        esp_http_client
                         http_parser
                         spi_flash
                         mbedtls

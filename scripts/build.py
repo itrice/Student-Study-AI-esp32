@@ -22,6 +22,13 @@ os.chdir(Path(__file__).resolve().parent.parent)
 _DEFAULT_IDF_VERSION = (6, 0, 2)
 _DEFAULT_LANGUAGE = "en-US"
 
+# Set by --ota-url; appended as CONFIG_OTA_URL to every selected variant.
+_OTA_URL_OVERRIDE: Optional[str] = None
+# Set by --custom-wake-word / --custom-wake-word-display, used when
+# --wake-word custom selects the MultiNet implementation.
+_CUSTOM_WAKE_WORD_OVERRIDE: Optional[str] = None
+_CUSTOM_WAKE_WORD_DISPLAY_OVERRIDE: Optional[str] = None
+
 _LITE_WAKE_WORD_TARGETS = {"esp32c3", "esp32c5", "esp32c6"}
 _AFE_WAKE_WORD_TARGETS = {"esp32s3", "esp32p4", "esp32s31"}
 _ESP_WAKE_WORD_TARGETS = {"esp32", *_LITE_WAKE_WORD_TARGETS}
@@ -352,6 +359,42 @@ def _wake_word_sdkconfig_options(
     if normalized == "disabled":
         options.append("CONFIG_WAKE_WORD_DISABLED=y")
         return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
+
+    # MultiNet custom command word: the phrase is given as pinyin and matched by
+    # a Chinese MultiNet model. Only AFE targets build MultiNet (the lite
+    # targets do not), so keep this off them.
+    if normalized == "custom":
+        if target not in _AFE_WAKE_WORD_TARGETS:
+            raise ValueError(
+                "A custom wake word needs an AFE target "
+                f"({', '.join(sorted(_AFE_WAKE_WORD_TARGETS))}); {target} is not supported"
+            )
+        if not _CUSTOM_WAKE_WORD_OVERRIDE:
+            raise ValueError(
+                "--wake-word custom requires --custom-wake-word, "
+                'for example --custom-wake-word "ni hao xiao bu"'
+            )
+        pinyin = " ".join(_CUSTOM_WAKE_WORD_OVERRIDE.split()).casefold()
+        if not re.fullmatch(r"[a-z ]+", pinyin):
+            raise ValueError(
+                "--custom-wake-word must be lowercase pinyin separated by spaces"
+            )
+        display = _CUSTOM_WAKE_WORD_DISPLAY_OVERRIDE or pinyin
+        options.extend(
+            [
+                "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+                "CONFIG_SR_MN_CN_NONE=n",
+                "CONFIG_SR_MN_CN_MULTINET7_QUANT=y",
+                f'CONFIG_CUSTOM_WAKE_WORD="{pinyin}"',
+                f'CONFIG_CUSTOM_WAKE_WORD_DISPLAY="{display}"',
+                "CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20",
+            ]
+        )
+        return normalized, options, [
+            "CONFIG_USE_CUSTOM_WAKE_WORD",
+            "CONFIG_SR_MN_CN_MULTINET7_QUANT",
+            "CONFIG_CUSTOM_WAKE_WORD",
+        ]
 
     if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
         raise ValueError(f"Wake-word selection is not supported for target {target}")
@@ -1498,10 +1541,15 @@ def _validate_configured_symbols(symbols: list[str], option_name: str) -> None:
             f"Cannot validate {option_name}: sdkconfig was not generated"
         )
     configured = sdkconfig.read_text(encoding="utf-8")
+    # Boolean symbols must be forced on ("NAME=y"), but string and integer
+    # symbols are never written as "=y" — accept a quoted string or a number so
+    # options such as CONFIG_CUSTOM_WAKE_WORD="ni hao xiao bu" validate.
     missing = [
         symbol
         for symbol in symbols
-        if not re.search(rf"^{re.escape(symbol)}=y$", configured, re.MULTILINE)
+        if not re.search(
+            rf'^{re.escape(symbol)}=(?:y$|"|[0-9])', configured, re.MULTILINE
+        )
     ]
     if missing:
         raise ValueError(
@@ -1679,6 +1727,11 @@ def build_board(
             )
             user_options.extend(build_option_sdkconfig)
 
+        if _OTA_URL_OVERRIDE:
+            # Self-hosted servers are addressed per deployment, so this is a build
+            # option rather than a board setting.
+            user_options.append(f'CONFIG_OTA_URL="{_OTA_URL_OVERRIDE}"')
+
         sdkconfig_append = _merge_sdkconfig_options(
             sdkconfig_append,
             user_options,
@@ -1832,6 +1885,30 @@ def main(argv: Optional[list[str]] = None) -> None:
         help="Also recreate releases/v<version>_<name>.zip",
     )
     parser.add_argument(
+        "--ota-url",
+        metavar="URL",
+        help=(
+            "Override CONFIG_OTA_URL so the firmware talks to your own server, "
+            "for example http://192.168.1.66:8003/xiaozhi/ota/"
+        ),
+    )
+    parser.add_argument(
+        "--custom-wake-word",
+        metavar="PINYIN",
+        help=(
+            "Pinyin phrase used when --wake-word custom is selected, "
+            'for example "ni hao xiao bu"'
+        ),
+    )
+    parser.add_argument(
+        "--custom-wake-word-display",
+        metavar="TEXT",
+        help=(
+            "Text reported to the server after the custom wake word fires; "
+            "defaults to the pinyin phrase"
+        ),
+    )
+    parser.add_argument(
         "--select-changed",
         action="store_true",
         help="Read changed paths from stdin and output the affected variants as JSON",
@@ -1842,6 +1919,16 @@ def main(argv: Optional[list[str]] = None) -> None:
         parser.print_help()
         return
     args = parser.parse_args(cli_args)
+
+    global _OTA_URL_OVERRIDE, _CUSTOM_WAKE_WORD_OVERRIDE, _CUSTOM_WAKE_WORD_DISPLAY_OVERRIDE
+    if args.ota_url:
+        if not re.match(r"^https?://", args.ota_url.strip()):
+            parser.error("--ota-url must start with http:// or https://")
+        _OTA_URL_OVERRIDE = args.ota_url.strip()
+    if args.custom_wake_word:
+        _CUSTOM_WAKE_WORD_OVERRIDE = args.custom_wake_word.strip()
+    if args.custom_wake_word_display:
+        _CUSTOM_WAKE_WORD_DISPLAY_OVERRIDE = args.custom_wake_word_display.strip()
 
     if args.select_changed:
         if (

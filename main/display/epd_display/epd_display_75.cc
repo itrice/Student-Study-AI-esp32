@@ -1,0 +1,623 @@
+#include "epd_display_75.h"
+
+#include <esp_err.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+
+#include <cstdio>
+#include <cstring>
+
+#define TAG "Epaper75"
+
+namespace {
+
+// UC8179 command set as used by the 7.5 inch 800x480 panel.
+constexpr uint8_t kCmdPanelSetting = 0x00;
+constexpr uint8_t kCmdPowerSetting = 0x01;
+constexpr uint8_t kCmdPowerOn = 0x04;
+constexpr uint8_t kCmdBoosterSoftStart = 0x06;
+constexpr uint8_t kCmdDataStartTransmission1 = 0x10;  // previous frame
+constexpr uint8_t kCmdDisplayRefresh = 0x12;
+constexpr uint8_t kCmdDataStartTransmission2 = 0x13;  // new frame
+constexpr uint8_t kCmdDualSpi = 0x15;
+constexpr uint8_t kCmdPartialWindow = 0x90;
+constexpr uint8_t kCmdPartialIn = 0x91;
+constexpr uint8_t kCmdVcomAndDataInterval = 0x50;
+constexpr uint8_t kCmdTconSetting = 0x60;
+constexpr uint8_t kCmdResolution = 0x61;
+
+constexpr int kSpiClockHz = 20 * 1000 * 1000;
+constexpr int kBusyTimeoutMs = 20000;
+constexpr int kRefreshCoalesceMs = 50;
+// A partial refresh leaves faint ghosts behind; force a full one periodically.
+constexpr int kMaxPartialsBeforeFull = 15;
+
+// 5x7 glyphs, one byte per column, bit 0 is the top row.
+const uint8_t kDigits[10][5] = {
+    {0x3E, 0x51, 0x49, 0x45, 0x3E},  // 0
+    {0x00, 0x42, 0x7F, 0x40, 0x00},  // 1
+    {0x42, 0x61, 0x51, 0x49, 0x46},  // 2
+    {0x21, 0x41, 0x45, 0x4B, 0x31},  // 3
+    {0x18, 0x14, 0x12, 0x7F, 0x10},  // 4
+    {0x27, 0x45, 0x45, 0x45, 0x39},  // 5
+    {0x3C, 0x4A, 0x49, 0x49, 0x30},  // 6
+    {0x01, 0x71, 0x09, 0x05, 0x03},  // 7
+    {0x36, 0x49, 0x49, 0x49, 0x36},  // 8
+    {0x06, 0x49, 0x49, 0x29, 0x1E},  // 9
+};
+
+const uint8_t kGlyphColon[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
+const uint8_t kGlyphDash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
+
+const uint8_t* GlyphFor(char c) {
+    if (c >= '0' && c <= '9') {
+        return kDigits[c - '0'];
+    }
+    if (c == ':') {
+        return kGlyphColon;
+    }
+    if (c == '-') {
+        return kGlyphDash;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+Epaper75Display::Epaper75Display(const Pins& pins) : pins_(pins) {
+    // width_/height_ belong to Display, so they are assigned here rather than in
+    // the member initializer list.
+    width_ = kWidth;
+    height_ = kHeight;
+}
+
+Epaper75Display::~Epaper75Display() {
+    if (refresh_task_ != nullptr) {
+        vTaskDelete(refresh_task_);
+        refresh_task_ = nullptr;
+    }
+    if (refresh_sem_ != nullptr) {
+        vSemaphoreDelete(refresh_sem_);
+        refresh_sem_ = nullptr;
+    }
+    if (spi_ != nullptr) {
+        spi_bus_remove_device(spi_);
+        spi_ = nullptr;
+    }
+    heap_caps_free(page_);
+    heap_caps_free(frame_);
+    heap_caps_free(tx_frame_);
+    page_ = frame_ = tx_frame_ = nullptr;
+}
+
+void Epaper75Display::Initialize() {
+    if (initialized_) {
+        return;
+    }
+
+    InitGpio();
+    InitSpi();
+
+    // Every buffer lives in PSRAM when it is available: 144 KB total.
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    page_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, caps));
+    frame_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, caps));
+    tx_frame_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, caps));
+    if (page_ == nullptr || frame_ == nullptr || tx_frame_ == nullptr) {
+        ESP_LOGW(TAG, "PSRAM allocation failed, falling back to internal RAM");
+        if (page_ == nullptr) {
+            page_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, MALLOC_CAP_8BIT));
+        }
+        if (frame_ == nullptr) {
+            frame_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, MALLOC_CAP_8BIT));
+        }
+        if (tx_frame_ == nullptr) {
+            tx_frame_ = static_cast<uint8_t*>(heap_caps_malloc(kFrameBytes, MALLOC_CAP_8BIT));
+        }
+    }
+    if (page_ == nullptr || frame_ == nullptr || tx_frame_ == nullptr) {
+        ESP_LOGE(TAG, "Not enough memory for the e-paper framebuffers");
+        return;
+    }
+
+    PanelInit();
+
+    // Start from a clean white page; page_ must not stay uninitialized, because
+    // the status strip recomposes from it before the first backend page arrives.
+    memset(page_, 0xFF, kFrameBytes);
+    FillFrame(0xFF);
+    PushFrame(frame_);
+
+    refresh_sem_ = xSemaphoreCreateBinary();
+    if (refresh_sem_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create the refresh semaphore");
+        return;
+    }
+    if (xTaskCreate(RefreshTaskEntry, "epd75_refresh", 4096, this, 3, &refresh_task_) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start the refresh task");
+        return;
+    }
+
+    initialized_ = true;
+    ESP_LOGI(TAG, "E-paper ready: %dx%d, %d bytes per frame", kWidth, kHeight, kFrameBytes);
+}
+
+void Epaper75Display::InitGpio() {
+    gpio_config_t out_config = {};
+    out_config.intr_type = GPIO_INTR_DISABLE;
+    out_config.mode = GPIO_MODE_OUTPUT;
+    out_config.pin_bit_mask = (1ULL << pins_.cs) | (1ULL << pins_.dc) | (1ULL << pins_.rst);
+    out_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    out_config.pull_up_en = GPIO_PULLUP_DISABLE;
+    ESP_ERROR_CHECK(gpio_config(&out_config));
+
+    gpio_config_t in_config = {};
+    in_config.intr_type = GPIO_INTR_DISABLE;
+    in_config.mode = GPIO_MODE_INPUT;
+    in_config.pin_bit_mask = (1ULL << pins_.busy);
+    in_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    in_config.pull_up_en = GPIO_PULLUP_ENABLE;
+    ESP_ERROR_CHECK(gpio_config(&in_config));
+
+    gpio_set_level(pins_.cs, 1);
+    gpio_set_level(pins_.dc, 0);
+    gpio_set_level(pins_.rst, 1);
+}
+
+void Epaper75Display::InitSpi() {
+    spi_bus_config_t bus_config = {};
+    bus_config.mosi_io_num = pins_.mosi;
+    bus_config.miso_io_num = -1;
+    bus_config.sclk_io_num = pins_.sck;
+    bus_config.quadwp_io_num = -1;
+    bus_config.quadhd_io_num = -1;
+    bus_config.max_transfer_sz = sizeof(scratch_);
+    ESP_ERROR_CHECK(spi_bus_initialize(pins_.host, &bus_config, SPI_DMA_CH_AUTO));
+
+    spi_device_interface_config_t device_config = {};
+    device_config.spics_io_num = -1;  // chip select is driven by hand
+    device_config.clock_speed_hz = kSpiClockHz;
+    device_config.mode = 0;
+    device_config.queue_size = 1;
+    ESP_ERROR_CHECK(spi_bus_add_device(pins_.host, &device_config, &spi_));
+}
+
+void Epaper75Display::HardReset() {
+    gpio_set_level(pins_.rst, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(pins_.rst, 0);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    gpio_set_level(pins_.rst, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+}
+
+void Epaper75Display::PanelInit() {
+    HardReset();
+
+    SendCommand(kCmdPowerSetting);  // VGH 20V, VGL -20V, VDH 15V, VDL -15V
+    SendData(0x07);
+    SendData(0x07);
+    SendData(0x3F);
+    SendData(0x3F);
+
+    SendCommand(kCmdBoosterSoftStart);
+    SendData(0x17);
+    SendData(0x17);
+    SendData(0x28);
+    SendData(0x17);
+
+    SendCommand(kCmdPowerOn);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    WaitBusy("power on");
+
+    SendCommand(kCmdPanelSetting);
+    SendData(0x1F);
+
+    SendCommand(kCmdResolution);  // 800 x 480
+    SendData(0x03);
+    SendData(0x20);
+    SendData(0x01);
+    SendData(0xE0);
+
+    SendCommand(kCmdDualSpi);
+    SendData(0x00);
+
+    SendCommand(kCmdVcomAndDataInterval);
+    SendData(0x10);
+    SendData(0x07);
+
+    SendCommand(kCmdTconSetting);
+    SendData(0x22);
+}
+
+void Epaper75Display::SendCommand(uint8_t command) {
+    gpio_set_level(pins_.dc, 0);
+    gpio_set_level(pins_.cs, 0);
+    spi_transaction_t transaction = {};
+    transaction.length = 8;
+    transaction.tx_buffer = &command;
+    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_, &transaction));
+    gpio_set_level(pins_.cs, 1);
+}
+
+void Epaper75Display::SendData(uint8_t data) {
+    gpio_set_level(pins_.dc, 1);
+    gpio_set_level(pins_.cs, 0);
+    spi_transaction_t transaction = {};
+    transaction.length = 8;
+    transaction.tx_buffer = &data;
+    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_, &transaction));
+    gpio_set_level(pins_.cs, 1);
+}
+
+void Epaper75Display::SendBytes(const uint8_t* data, size_t size) {
+    gpio_set_level(pins_.dc, 1);
+    gpio_set_level(pins_.cs, 0);
+
+    size_t offset = 0;
+    while (offset < size) {
+        size_t chunk = size - offset;
+        if (chunk > sizeof(scratch_)) {
+            chunk = sizeof(scratch_);
+        }
+        spi_transaction_t transaction = {};
+        transaction.length = 8 * chunk;
+        transaction.tx_buffer = data + offset;
+        ESP_ERROR_CHECK(spi_device_polling_transmit(spi_, &transaction));
+        offset += chunk;
+    }
+
+    gpio_set_level(pins_.cs, 1);
+}
+
+void Epaper75Display::WaitBusy(const char* stage) {
+    const int busy_level = pins_.busy_active_low ? 0 : 1;
+    int waited_ms = 0;
+    while (gpio_get_level(pins_.busy) == busy_level) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        waited_ms += 10;
+        if (waited_ms >= kBusyTimeoutMs) {
+            ESP_LOGW(TAG, "%s: BUSY stayed asserted for %d ms, continuing anyway", stage, waited_ms);
+            return;
+        }
+    }
+}
+
+void Epaper75Display::PushFrame(const uint8_t* frame) {
+    // 0x10 keeps the current frame, 0x13 the next one. The two RAM windows use
+    // opposite polarity, so the second transfer is inverted.
+    SendCommand(kCmdDataStartTransmission1);
+    SendBytes(frame, kFrameBytes);
+
+    SendCommand(kCmdDataStartTransmission2);
+    size_t offset = 0;
+    while (offset < kFrameBytes) {
+        size_t chunk = kFrameBytes - offset;
+        if (chunk > sizeof(scratch_)) {
+            chunk = sizeof(scratch_);
+        }
+        for (size_t i = 0; i < chunk; i++) {
+            scratch_[i] = static_cast<uint8_t>(~frame[offset + i]);
+        }
+        SendBytes(scratch_, chunk);
+        offset += chunk;
+    }
+
+    SendCommand(kCmdDisplayRefresh);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    WaitBusy("refresh");
+}
+
+void Epaper75Display::FillFrame(uint8_t value) {
+    memset(frame_, value, kFrameBytes);
+}
+
+bool Epaper75Display::ShowPage(const uint8_t* frame) {
+    if (!initialized_ || frame == nullptr) {
+        ESP_LOGE(TAG, "ShowPage called before initialize or with a null frame");
+        return false;
+    }
+
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        memcpy(page_, frame, kFrameBytes);
+        ComposeLocked();
+        dirty_ = true;
+        page_dirty_ = true;
+    }
+    RequestRefresh();
+    return true;
+}
+
+void Epaper75Display::SetBatteryLevel(int percent) {
+    if (percent < 0) {
+        percent = -1;
+    } else if (percent > 100) {
+        percent = 100;
+    }
+    if (battery_percent_ == percent) {
+        return;
+    }
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        battery_percent_ = percent;
+        if (initialized_) {
+            ComposeLocked();
+            dirty_ = true;
+        }
+    }
+    RequestRefresh();
+}
+
+void Epaper75Display::SetTimer(int64_t remaining_seconds, bool running) {
+    if (remaining_seconds < 0) {
+        remaining_seconds = -1;
+    }
+    if (timer_seconds_ == remaining_seconds && timer_running_ == running) {
+        return;
+    }
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        timer_seconds_ = remaining_seconds;
+        timer_running_ = running;
+        if (initialized_) {
+            ComposeLocked();
+            dirty_ = true;
+        }
+    }
+    RequestRefresh();
+}
+
+void Epaper75Display::ComposeLocked() {
+    if (page_ != nullptr) {
+        memcpy(frame_, page_, kFrameBytes);
+    } else {
+        memset(frame_, 0xFF, kFrameBytes);
+    }
+    DrawStatusLocked();
+}
+
+void Epaper75Display::DrawStatusLocked() {
+    // The backend must keep this strip blank: x 620..792, y 440..476.
+    constexpr int kStripY = 444;
+
+    if (timer_seconds_ >= 0) {
+        int64_t remaining = timer_seconds_;
+        int minutes = static_cast<int>(remaining / 60);
+        int seconds = static_cast<int>(remaining % 60);
+        if (minutes > 99) {
+            minutes = 99;
+        }
+        // 20 bytes: the compiler cannot prove `minutes` is non-negative here, so
+        // it must assume an 11-character int.
+        char text[20];
+        snprintf(text, sizeof(text), "%02d:%02d", minutes, seconds);
+
+        int x = 620;
+        if (timer_running_) {
+            for (int dx = 0; dx < 10; dx++) {
+                for (int dy = 0; dy < 18; dy++) {
+                    SetPixelLocked(x + dx, kStripY + dy, true);
+                }
+            }
+        }
+        DrawTextLocked(x + 14, kStripY, text, 3);
+    }
+
+    if (battery_percent_ >= 0) {
+        DrawBatteryLocked(742, kStripY, battery_percent_);
+    }
+}
+
+void Epaper75Display::DrawTextLocked(int x, int y, const char* text, int scale) {
+    int cursor = x;
+    for (const char* p = text; *p != '\0'; p++) {
+        const uint8_t* glyph = GlyphFor(*p);
+        if (glyph != nullptr) {
+            for (int column = 0; column < 5; column++) {
+                for (int row = 0; row < 7; row++) {
+                    if ((glyph[column] >> row) & 0x01) {
+                        for (int dy = 0; dy < scale; dy++) {
+                            for (int dx = 0; dx < scale; dx++) {
+                                SetPixelLocked(cursor + column * scale + dx,
+                                               y + row * scale + dy, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cursor += 6 * scale;
+    }
+}
+
+void Epaper75Display::DrawBatteryLocked(int x, int y, int percent) {
+    constexpr int kWidth = 48;
+    constexpr int kHeight = 20;
+
+    // Outline plus the small positive terminal.
+    for (int dx = 0; dx < kWidth; dx++) {
+        SetPixelLocked(x + dx, y, true);
+        SetPixelLocked(x + dx, y + kHeight - 1, true);
+    }
+    for (int dy = 0; dy < kHeight; dy++) {
+        SetPixelLocked(x, y + dy, true);
+        SetPixelLocked(x + kWidth - 1, y + dy, true);
+    }
+    for (int dy = 2; dy < kHeight - 2; dy++) {
+        SetPixelLocked(x + kWidth, y + dy, true);
+        SetPixelLocked(x + kWidth + 1, y + dy, true);
+    }
+
+    // Fill is proportional to the charge, inside a 2px border.
+    int inner_width = (kWidth - 6) * percent / 100;
+    for (int dx = 2; dx < 2 + inner_width; dx++) {
+        for (int dy = 2; dy < kHeight - 2; dy++) {
+            SetPixelLocked(x + dx, y + dy, true);
+        }
+    }
+}
+
+void Epaper75Display::SetPixelLocked(int x, int y, bool black) {
+    if (x < 0 || y < 0 || x >= kWidth || y >= kHeight) {
+        return;
+    }
+    const int index = y * kStride + (x >> 3);
+    const uint8_t mask = static_cast<uint8_t>(0x80 >> (x & 0x07));
+    if (black) {
+        frame_[index] &= static_cast<uint8_t>(~mask);
+    } else {
+        frame_[index] |= mask;
+    }
+}
+
+void Epaper75Display::RequestRefresh() {
+    if (refresh_sem_ != nullptr) {
+        xSemaphoreGive(refresh_sem_);
+    }
+}
+
+void Epaper75Display::RefreshTaskEntry(void* arg) {
+    static_cast<Epaper75Display*>(arg)->RefreshTask();
+}
+
+void Epaper75Display::RefreshTask() {
+    while (true) {
+        if (xSemaphoreTake(refresh_sem_, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        // Collapse bursts of requests into one panel refresh.
+        vTaskDelay(pdMS_TO_TICKS(kRefreshCoalesceMs));
+        xSemaphoreTake(refresh_sem_, 0);
+
+        bool should_push = false;
+        bool full_refresh = true;
+        bool reinit_panel = false;
+        {
+            std::lock_guard<std::timed_mutex> guard(mutex_);
+            if (dirty_ && tx_frame_ != nullptr) {
+                memcpy(tx_frame_, frame_, kFrameBytes);
+                dirty_ = false;
+
+                full_refresh = page_dirty_ || !partial_refresh_enabled_ ||
+                               partials_since_full_ >= kMaxPartialsBeforeFull;
+                // Leave partial mode through a clean re-init before a full push.
+                reinit_panel = full_refresh && partials_since_full_ > 0;
+                page_dirty_ = false;
+                if (full_refresh) {
+                    partials_since_full_ = 0;
+                } else {
+                    partials_since_full_++;
+                }
+                should_push = true;
+            }
+        }
+        if (!should_push) {
+            continue;
+        }
+        if (reinit_panel) {
+            PanelInit();
+        }
+        if (full_refresh) {
+            PushFrame(tx_frame_);
+        } else {
+            PushPartialStrip(tx_frame_);
+        }
+    }
+}
+
+void Epaper75Display::SetPartialRefreshEnabled(bool enabled) {
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        partial_refresh_enabled_ = enabled;
+        partials_since_full_ = 0;
+    }
+    ESP_LOGI(TAG, "partial refresh %s", enabled ? "enabled" : "disabled");
+}
+
+void Epaper75Display::PushPartialStrip(const uint8_t* frame) {
+    // Window that covers exactly the local status strip.
+    constexpr int kXStart = 620;
+    constexpr int kXEnd = 793;  // exclusive
+    constexpr int kYStart = 440;
+    constexpr int kYEnd = 477;  // exclusive
+    constexpr int kWindowWidth = kXEnd - kXStart;
+    constexpr int kRowBytes = (kWindowWidth + 7) / 8;
+    constexpr int kRows = kYEnd - kYStart;
+
+    SendCommand(kCmdVcomAndDataInterval);
+    SendData(0xA9);
+    SendData(0x07);
+
+    SendCommand(kCmdPartialIn);  // 0x91: enter partial mode
+    SendCommand(kCmdPartialWindow);
+    SendData(static_cast<uint8_t>((kXStart >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>(kXStart & 0xFF));
+    SendData(static_cast<uint8_t>((kXEnd >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>((kXEnd % 256) - 1));
+    SendData(static_cast<uint8_t>((kYStart >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>(kYStart & 0xFF));
+    SendData(static_cast<uint8_t>((kYEnd >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>((kYEnd % 256) - 1));
+    SendData(0x01);
+
+    // Same polarity as the full-page 0x13 transfer: 1 = black, 0 = white.
+    // If the strip ever comes out inverted, flip this comparison first.
+    SendCommand(kCmdDataStartTransmission2);
+    for (int row = 0; row < kRows; row++) {
+        const int y = kYStart + row;
+        for (int byte = 0; byte < kRowBytes; byte++) {
+            uint8_t value = 0;
+            for (int bit = 0; bit < 8; bit++) {
+                const int x = kXStart + byte * 8 + bit;
+                if (x >= kXEnd) {
+                    continue;
+                }
+                const int index = y * kStride + (x >> 3);
+                const bool white = (frame[index] & (0x80 >> (x & 0x07))) != 0;
+                if (!white) {
+                    value |= static_cast<uint8_t>(0x80 >> bit);
+                }
+            }
+            scratch_[byte] = value;
+        }
+        SendBytes(scratch_, kRowBytes);
+    }
+
+    SendCommand(kCmdDisplayRefresh);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    WaitBusy("partial");
+}
+
+void Epaper75Display::SetStatus(const char* status) {
+    ESP_LOGI(TAG, "status: %s", status != nullptr ? status : "");
+}
+
+void Epaper75Display::ShowNotification(const char* notification, int duration_ms) {
+    ESP_LOGI(TAG, "notification: %s", notification != nullptr ? notification : "");
+    (void)duration_ms;
+}
+
+bool Epaper75Display::SetEmotion(const char* emotion) {
+    ESP_LOGI(TAG, "emotion: %s", emotion != nullptr ? emotion : "");
+    return false;
+}
+
+void Epaper75Display::SetChatMessage(const char* role, const char* content) {
+    ESP_LOGI(TAG, "chat [%s]: %s", role != nullptr ? role : "",
+             content != nullptr ? content : "");
+}
+
+void Epaper75Display::ClearChatMessages() {
+}
+
+bool Epaper75Display::Lock(int timeout_ms) {
+    if (timeout_ms <= 0) {
+        return mutex_.try_lock();
+    }
+    return mutex_.try_lock_for(std::chrono::milliseconds(timeout_ms));
+}
+
+void Epaper75Display::Unlock() {
+    mutex_.unlock();
+}

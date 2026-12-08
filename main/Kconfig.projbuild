@@ -469,6 +469,26 @@ choice BOARD_TYPE
     config BOARD_TYPE_SPOTPEAR_ESP32_S3_1_54_MUMA
         bool "Spotpear ESP32-S3 1.54 MUMA"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_STUDY_TFT_18
+        bool "Student Study AI 1.8-inch TFT (学生学习助手小屏版)"
+        depends on IDF_TARGET_ESP32S3
+        help
+            Same study session as the e-paper variant, but on a 1.8 inch 128x160
+            ST7735 panel. Useful before the e-paper panel arrives: backend
+            client, MCP tools, pomodoro and audio are identical.
+    config BOARD_TYPE_STUDY_EPAPER_75
+        bool "Student Study AI 7.5-inch e-paper (学生学习助手)"
+        depends on IDF_TARGET_ESP32S3
+        help
+            ESP32-S3 with a 7.5 inch 800x480 UC8179 e-paper panel, an INMP441
+            microphone and a MAX98357A amplifier wired on a breadboard.
+    config BOARD_TYPE_RETERMINAL_E1001
+        bool "Student Study AI reTerminal E1001 (学生学习助手)"
+        depends on IDF_TARGET_ESP32S3
+        help
+            Seeed reTerminal E1001: ESP32-S3, 7.5 inch 800x480 UC8179 e-paper,
+            onboard PDM microphone and 32MB flash. Audio output needs an
+            external MAX98357A wired to the 8-pin expansion header.
     config BOARD_TYPE_SURFER_C3_1_14TFT
         bool "Surfer C3 1.14-inch TFT"
         depends on IDF_TARGET_ESP32C3

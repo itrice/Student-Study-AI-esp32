@@ -1,0 +1,15 @@
+{
+    "manufacturer": "study-ai",
+    "type": "reterminal-e1001",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "reterminal-e1001",
+            "sdkconfig_append": [
+                "CONFIG_OTA_URL=\"http://192.168.1.66:8003/xiaozhi/ota/\"",
+                "CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/32m.csv\""
+            ]
+        }
+    ]
+}
