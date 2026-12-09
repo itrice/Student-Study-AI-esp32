@@ -2,12 +2,20 @@
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
+#include <array>
 #include <cstdio>
+#include <memory>
 #include <utility>
 
 #include "application.h"
+#include "audio_codec.h"
+#include "board.h"
+#include "http.h"
 #include "mcp_server.h"
+#include "ogg_demuxer.h"
 
 #define TAG "Study"
 
@@ -159,33 +167,44 @@ void StudyController::RegisterMcpTools() {
 
     server.AddTool(
         "self.dictation.start",
-        "开始语文或英语听写：获取听写队列并逐个播放预生成的读音。"
-        "subject 传 chinese 或 english；scope 传 new（今日新词，默认）或 review（到期复习）。",
+        "开始语文或英语听写：设备会自己从后端取听写队列并逐个播放预生成的读音。"
+        "subject 传 chinese 或 english；scope 传 new（今日新词，默认）或 review（到期复习）。"
+        "重要：调用后只需回一句简短确认（例如“好的，开始听写”），"
+        "绝对不要自己念出、列举或猜测任何词语，也不要承诺读几遍——词语由设备播放。",
         PropertyList({Property("subject", kPropertyTypeString),
                       Property("scope", kPropertyTypeString, "new")}),
         [](const PropertyList& properties) -> ToolResult {
             const std::string subject = properties["subject"].value<std::string>();
             const std::string scope = properties["scope"].value<std::string>();
             StudyController::GetInstance().StartDictation(subject, scope);
-            return std::string("ok");
+            return std::string("听写已开始，词语由设备播放，请简短确认即可");
         });
 
-    server.AddTool("self.dictation.next", "听写：播放下一个词。", PropertyList(),
+    server.AddTool("self.dictation.next",
+                   "听写：播放下一个词。调用后简短确认，不要自己念词。", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().NextDictation();
-                       return std::string("ok");
+                       return std::string("下一个词由设备播放");
                    });
 
-    server.AddTool("self.dictation.repeat", "听写：重读当前这个词。", PropertyList(),
+    server.AddTool("self.dictation.prev",
+                   "听写：回到上一个词并重读。调用后简短确认，不要自己念词。", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
+                       StudyController::GetInstance().PrevDictation();
+                       return std::string("上一个词由设备播放");
+                   });
+
+    server.AddTool("self.dictation.repeat",
+                   "听写：重读当前这个词。调用后简短确认，不要自己念词。", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().RepeatDictation();
-                       return std::string("ok");
+                       return std::string("重读当前词");
                    });
 
     server.AddTool("self.dictation.stop", "听写：结束本次听写。", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().StopDictation();
-                       return std::string("ok");
+                       return std::string("听写已结束");
                    });
 }
 
@@ -228,6 +247,10 @@ void StudyController::StartDictation(const std::string& subject, const std::stri
 
 void StudyController::NextDictation() {
     Enqueue(Command::kDictationNext);
+}
+
+void StudyController::PrevDictation() {
+    Enqueue(Command::kDictationPrev);
 }
 
 void StudyController::RepeatDictation() {
@@ -489,6 +512,11 @@ void StudyController::Handle(Command command, int value) {
                 dictation_index_ = 0;
                 dictation_subject_ = subject;
             }
+            // Dictation owns the speaker from now on: the model keeps answering in
+            // the background but its TTS is dropped, and no tool except the
+            // dictation controls may run.
+            Application::GetInstance().SetAssistantAudioMuted(true);
+            Application::GetInstance().SetToolsRestricted(true);
             PlayDictationItemLocked();
             break;
         }
@@ -512,6 +540,8 @@ void StudyController::Handle(Command command, int value) {
                     dictation_.clear();
                     dictation_index_ = 0;
                 }
+                Application::GetInstance().SetAssistantAudioMuted(false);
+                Application::GetInstance().SetToolsRestricted(false);
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("dictation done");
                 }
@@ -527,12 +557,28 @@ void StudyController::Handle(Command command, int value) {
             break;
         }
 
+        case Command::kDictationPrev: {
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                if (dictation_.empty()) {
+                    return;
+                }
+                if (dictation_index_ > 0) {
+                    dictation_index_--;
+                }
+            }
+            PlayDictationItemLocked();
+            break;
+        }
+
         case Command::kDictationStop: {
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 dictation_.clear();
                 dictation_index_ = 0;
             }
+            Application::GetInstance().SetAssistantAudioMuted(false);
+            Application::GetInstance().SetToolsRestricted(false);
             if (sink_ != nullptr) {
                 sink_->ShowStatus("dictation stopped");
             }
@@ -540,6 +586,89 @@ void StudyController::Handle(Command command, int value) {
             break;
         }
     }
+}
+
+bool StudyController::PlayOggDirect(const std::string& url) {
+    auto& app = Application::GetInstance();
+    auto& audio = app.GetAudioService();
+
+    // Let the assistant finish the sentence it is already speaking: mixing the
+    // word into the TTS stream is worse than a short delay.
+    for (int i = 0; i < 100 && !audio.IsPlaybackIdle(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    auto codec = Board::GetInstance().GetAudioCodec();
+    if (codec != nullptr) {
+        // The state machine disables the speaker when a turn ends, but the word
+        // still has to come out, so force the output on for the playback.
+        codec->EnableOutput(true);
+    }
+
+    auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
+    if (!http) {
+        ESP_LOGE(TAG, "dictation: cannot create http client");
+        return false;
+    }
+    http->SetTimeout(8000);
+
+    auto opened = http->Open("GET", url);
+    if (!opened) {
+        ESP_LOGE(TAG, "dictation: open failed: %s", opened.error().ToString().c_str());
+        http->Close();
+        return false;
+    }
+    auto status = http->GetStatusCode();
+    if (!status || *status < 200 || *status >= 300) {
+        ESP_LOGE(TAG, "dictation: http status %d", status ? *status : -1);
+        http->Close();
+        return false;
+    }
+
+    audio.ResetDecoder();
+
+    size_t pushed = 0;
+    auto demuxer = std::make_unique<OggDemuxer>();
+    demuxer->OnPacket([&audio, &pushed](const uint8_t* data, int sample_rate,
+                                        int frame_duration_ms, size_t size) {
+        auto packet = std::make_unique<AudioStreamPacket>();
+        packet->sample_rate = sample_rate;
+        packet->frame_duration = frame_duration_ms;
+        packet->payload.assign(data, data + size);
+        if (audio.PushPacketToDecodeQueue(std::move(packet), true)) {
+            pushed++;
+        }
+    });
+
+    std::array<char, 1024> buffer;
+    while (true) {
+        auto read = http->Read(buffer.data(), buffer.size());
+        if (!read) {
+            ESP_LOGE(TAG, "dictation: read failed: %s", read.error().ToString().c_str());
+            break;
+        }
+        if (*read == 0) {
+            if (!demuxer->Finish()) {
+                ESP_LOGW(TAG, "dictation: ogg stream ended early");
+            }
+            break;
+        }
+        demuxer->Process(reinterpret_cast<const uint8_t*>(buffer.data()), *read);
+        if (demuxer->HasError()) {
+            ESP_LOGE(TAG, "dictation: ogg demux error");
+            break;
+        }
+    }
+    http->Close();
+
+    // Keep the speaker enabled until the queued packets have been played out.
+    for (int i = 0; i < 200 && !audio.IsPlaybackIdle(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+
+    ESP_LOGI(TAG, "dictation: pushed %u packets (%s)", static_cast<unsigned>(pushed),
+             url.c_str());
+    return pushed > 0;
 }
 
 void StudyController::PlayDictationItemLocked() {
@@ -563,7 +692,7 @@ void StudyController::PlayDictationItemLocked() {
 
     ESP_LOGI(TAG, "dictation %u/%u prompt=%s", static_cast<unsigned>(position),
              static_cast<unsigned>(total), prompt.c_str());
-    Application::GetInstance().PlayNotificationUrl(url);
+    PlayOggDirect(url);
 
     if (sink_ != nullptr) {
         char status[32];
@@ -573,7 +702,8 @@ void StudyController::PlayDictationItemLocked() {
     }
 }
 
-void StudyController::LoadCurrentPage() {    StudyItem item;
+void StudyController::LoadCurrentPage() {
+    StudyItem item;
     bool same_page = false;
     std::string etag;
     std::string mode;

@@ -5,6 +5,11 @@
 # handle is lost and marks the gap, so the panic text printed just before the
 # reset is kept and the following boot is captured too.
 #
+# The device can also yank the port away mid-read, which surfaces as an
+# arbitrary .NET exception ("Incorrect function") rather than a clean timeout,
+# so every read is guarded and the whole outer loop is retried instead of
+# letting one bad read kill the capture.
+#
 #   .\scripts\serial_capture.ps1 -Port COM7 -Minutes 20 -Out dist\serial-capture.log
 
 param(
@@ -20,7 +25,7 @@ $dir = Split-Path -Parent $Out
 if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
 
 function Write-Log([string]$text) {
-    try { Add-Content -Path $Out -Value $text -Encoding utf8 } catch {}
+    try { [System.IO.File]::AppendAllText((Resolve-Path -LiteralPath $dir).Path + '\' + (Split-Path -Leaf $Out), $text + "`r`n", [System.Text.Encoding]::UTF8) } catch {}
 }
 
 $deadline = (Get-Date).AddMinutes($Minutes)
@@ -41,7 +46,11 @@ while ((Get-Date) -lt $deadline) {
                 $line = $sp.ReadLine()
                 if ($line) { Write-Log $line.TrimEnd() }
             } catch [System.TimeoutException] {
-                # No data this second; keep waiting.
+                # No data this window; keep waiting.
+            } catch {
+                # "Incorrect function": the device re-enumerated mid-read.
+                Write-Log "--- read failed: $($_.Exception.Message) $(Get-Date -Format o) ---"
+                break
             }
         }
     } catch {
@@ -52,7 +61,7 @@ while ((Get-Date) -lt $deadline) {
             try { $sp.Dispose() } catch {}
         }
     }
-    Start-Sleep -Milliseconds 700
+    Start-Sleep -Milliseconds 900
 }
 
 Write-Log "=== capture end $(Get-Date -Format o) reconnects=$reconnects ==="

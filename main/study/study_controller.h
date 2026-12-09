@@ -42,6 +42,7 @@ public:
     // pre-generated OGG, advance on command.
     void StartDictation(const std::string& subject, const std::string& scope);
     void NextDictation();
+    void PrevDictation();
     void RepeatDictation();
     void StopDictation();
 
@@ -60,6 +61,7 @@ private:
         kPomodoroTick,
         kDictationStart,
         kDictationNext,
+        kDictationPrev,
         kDictationRepeat,
         kDictationStop,
     };
@@ -112,6 +114,11 @@ private:
     std::string pending_subject_;
     std::string pending_scope_;
     void PlayDictationItemLocked();
+
+    // Plays an OGG/Opus URL straight into the decode queue. NotifyPlayer refuses
+    // anything but the idle state, which never happens mid-conversation, so the
+    // dictation words take this path instead.
+    bool PlayOggDirect(const std::string& url);
 };
 
 #endif  // STUDY_CONTROLLER_H

@@ -115,6 +115,13 @@ spec:
               mountPath: /opt/xiaozhi-esp32-server/plugins_func/functions/get_homework.py
               subPath: get_homework.py
               readOnly: true
+            - name: study-guard
+              # Study mode must stop the LLM from answering at all: the gate sits
+              # between ASR and conn.chat, so only the dictation commands survive.
+              # Re-generate this file when the upstream module changes.
+              mountPath: /opt/xiaozhi-esp32-server/core/handle/receiveAudioHandle.py
+              subPath: receiveAudioHandle.py
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: 8003
@@ -138,3 +145,6 @@ spec:
         - name: plugin-homework
           configMap:
             name: xiaozhi-plugin-homework
+        - name: study-guard
+          configMap:
+            name: xiaozhi-study-guard

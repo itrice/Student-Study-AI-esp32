@@ -1,0 +1,16 @@
+[
+  {
+    "op": "replace",
+    "path": "/spec/type",
+    "value": "LoadBalancer"
+  },
+  {
+    "op": "replace",
+    "path": "/spec/ports/0/port",
+    "value": 3000
+  },
+  {
+    "op": "remove",
+    "path": "/spec/ports/0/nodePort"
+  }
+]

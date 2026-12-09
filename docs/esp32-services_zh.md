@@ -15,7 +15,7 @@
                                  ▼
                     ┌──────────────────────────────┐
    ② 学习内容 ─────▶│ 学习后端 (student-study-ai-agent, dev) │
-   队列/整页/听写/音频 │ 192.168.1.66:30082           │
+   队列/整页/听写/音频 │ 192.168.1.66:3000           │
                     └──────────────────────────────┘
 ```
 
@@ -42,7 +42,7 @@ OTA 响应示例（实测）：
 | 听写队列 | `/api/vocab/dictation?subject=chinese\|english&scope=new\|review` | 语文/英语共用 |
 | 听写音频 | `/api/eink/audio?subject=&id=` | **OGG / Opus / 单声道 / 24 kHz**，设备只支持这个格式 |
 
-基地址：`http://192.168.1.66:30082`
+基地址：`http://192.168.1.66:3000`
 
 - 编译期默认值：`main/study/study_client.cc` 的 `kDefaultBaseUrl`
 - 运行期覆盖：NVS 命名空间 `study`，键 `base_url`（语音说「把后端地址改成 …」→
@@ -56,7 +56,7 @@ OTA 响应示例（实测）：
 | `http://student-study-ai-agent-dev.home.arpa` | ❌ 该域名靠 **Windows hosts 文件**解析，ESP32 解析不了 |
 | `http://192.168.1.66:8080` | ❌ 那是 **prod 前端**，代理到 prod 后端，没有 `/api/eink/audio` |
 | `http://192.168.1.66:30081`（前端 NodePort） | ⚠️ 能用，但多一跳 nginx，且已还原 |
-| **`http://192.168.1.66:30082`（后端 NodePort）** | ✅ 后端直连，少一跳，已验证队列与音频 |
+| **`http://192.168.1.66:3000`（后端 LoadBalancer）** | ✅ 后端直连，少一跳，已验证队列与音频 |
 
 ## ③ 服务端插件访问的学习后端（与设备无关）
 
@@ -66,7 +66,7 @@ OTA 响应示例（实测）：
 |---|---|---|
 | 今日作业汇总 | `http://10.43.215.87/api/home/summary` | 插件环境变量 `HOMEWORK_API_BASE` |
 
-> 设备用 `192.168.1.66:30082`，插件用 `10.43.215.87`，两者指向同一个后端，
+> 设备用 `192.168.1.66:3000`，插件用 `10.43.215.87`，两者指向同一个后端，
 > 只是网络位置不同（局域网 vs 集群内）。改后端端口时两处都要动。
 
 ## ④ 局域网发现与配网
@@ -80,7 +80,7 @@ OTA 响应示例（实测）：
 
 1. `ping 192.168.1.66` → 通不通
 2. 语音问题：看 OTA 是否 200（`curl -X POST :8003/xiaozhi/ota/`），再看 WS 8000
-3. 内容问题：`curl http://192.168.1.66:30082/api/home/summary` 看是否 200
-4. 音频问题：`curl -o t.ogg "http://192.168.1.66:30082/api/eink/audio?subject=chinese&id=4818"`
+3. 内容问题：`curl http://192.168.1.66:3000/api/home/summary` 看是否 200
+4. 音频问题：`curl -o t.ogg "http://192.168.1.66:3000/api/eink/audio?subject=chinese&id=4818"`
    → 必须是 OGG 且 `OpusHead` 里 `channels=1`、`rate=24000`
 5. 串口日志里搜 `Study: study controller ready, backend ...` 确认设备实际用的地址
