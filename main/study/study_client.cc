@@ -14,9 +14,10 @@
 
 namespace {
 
-// Learning backend, reached directly on the node. The .home.arpa hostname only
-// resolves through a Windows hosts entry, so the device cannot use it.
-constexpr char kDefaultBaseUrl[] = "http://192.168.1.66:3000";
+// Learning backend, reached directly through its NodePort. The .home.arpa
+// hostname only resolves through a Windows hosts entry, so the device cannot use
+// it, and the frontend nginx sits in front of the API but adds nothing we need.
+constexpr char kDefaultBaseUrl[] = "http://192.168.1.66:30082";
 constexpr char kNamespace[] = "study";
 constexpr char kBaseUrlKey[] = "base_url";
 constexpr int kHttpTimeoutMs = 10000;

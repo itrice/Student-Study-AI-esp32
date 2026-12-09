@@ -8,7 +8,6 @@
 
 #include <string>
 #include <mutex>
-#include <atomic>
 #include <deque>
 #include <memory>
 #include <functional>
@@ -123,16 +122,6 @@ public:
     // Stream an OGG/Opus file from a URL through the notification player.
     // Thread-safe: the work is scheduled on the main task.
     void PlayNotificationUrl(const std::string& audio_url);
-
-    // While muted the assistant's own TTS is dropped, so a dictation session can
-    // play its words without the model talking over them.
-    void SetAssistantAudioMuted(bool muted) { assistant_audio_muted_ = muted; }
-    bool IsAssistantAudioMuted() const { return assistant_audio_muted_; }
-
-    // Study mode: only the dictation tools stay callable, so a stray sentence
-    // cannot repoint the backend, flip pages or start music.
-    void SetToolsRestricted(bool restricted) { tools_restricted_ = restricted; }
-    bool AreToolsRestricted() const { return tools_restricted_; }
     AudioService& GetAudioService() { return audio_service_; }
     
     /**
@@ -160,11 +149,6 @@ private:
     AudioService audio_service_;
     NotifyPlayer notify_player_;
     uint32_t notification_playback_id_ = 0;
-    // Notification queued by a tool result: played as soon as the device is idle.
-    std::string pending_notification_url_;
-    int pending_notification_ticks_ = 0;
-    bool assistant_audio_muted_ = false;
-    std::atomic<bool> tools_restricted_{false};
     std::unique_ptr<Ota> ota_;
 
     std::function<void(const std::string&)> mcp_broadcast_callback_;
@@ -197,8 +181,6 @@ private:
     void ShowStartupWakeWordHint();
     void HideStartupWakeWordHint();
     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
-    // Retries a queued notification from the clock tick until the device is idle.
-    void TryStartPendingNotification();
     void StopNotification();
     void HandleNotificationFinished(uint32_t playback_id, bool success);
 

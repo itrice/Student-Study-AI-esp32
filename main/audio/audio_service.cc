@@ -228,6 +228,30 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
 
+    // A breadboard I2S microphone can latch into a full-scale (0xFFFF) output
+    // after a power or clock transition. Wake word detection then silently stops
+    // working until the RX channel is restarted, which is what used to happen
+    // when the device sat idle for a while. Bounce the channel on a stuck stream.
+    if (!data.empty()) {
+        uint64_t magnitude_sum = 0;
+        for (int16_t sample : data) {
+            magnitude_sum += static_cast<uint64_t>(sample < 0 ? -sample : sample);
+        }
+        const uint32_t mean_magnitude = static_cast<uint32_t>(magnitude_sum / data.size());
+        if (mean_magnitude > AUDIO_STUCK_INPUT_MEAN_MAGNITUDE) {
+            if (++stuck_input_count_ > AUDIO_STUCK_INPUT_CHUNK_LIMIT) {
+                ESP_LOGW(TAG, "audio input stuck at full scale (mean %u), restarting RX",
+                         static_cast<unsigned>(mean_magnitude));
+                stuck_input_count_ = 0;
+                codec_->EnableInput(false);
+                vTaskDelay(pdMS_TO_TICKS(30));
+                codec_->EnableInput(true);
+            }
+        } else {
+            stuck_input_count_ = 0;
+        }
+    }
+
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
     if (audio_debugger_ == nullptr) {

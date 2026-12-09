@@ -22,10 +22,6 @@
 
 #define TAG "Application"
 
-// How many one-second ticks a queued notification may wait for the device to
-// become idle before it is dropped.
-static constexpr int kPendingNotificationMaxTicks = 8;
-
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -303,10 +299,6 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
-
-            // A notification queued while the device was busy is retried here:
-            // interrupting the current turn takes a moment to reach idle.
-            TryStartPendingNotification();
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -599,11 +591,6 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        // Dictation owns the speaker: the assistant's own TTS would talk over the
-        // words the child is writing down.
-        if (assistant_audio_muted_) {
-            return;
-        }
         if (GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
@@ -1221,39 +1208,7 @@ void Application::PlayNotificationUrl(const std::string& audio_url) {
     if (audio_url.empty()) {
         return;
     }
-    pending_notification_url_ = audio_url;
-    pending_notification_ticks_ = 0;
-
-    Schedule([this]() {
-        // The notification player only accepts audio from the idle state, but a
-        // study session keeps the device listening or speaking. Interrupt the
-        // current turn; TryStartPendingNotification() picks it up once the state
-        // machine has settled.
-        if (GetDeviceState() == kDeviceStateSpeaking) {
-            AbortSpeaking(kAbortReasonNone);
-        } else if (GetDeviceState() == kDeviceStateListening) {
-            StopListening();
-        }
-        TryStartPendingNotification();
-    });
-}
-
-void Application::TryStartPendingNotification() {
-    if (pending_notification_url_.empty()) {
-        return;
-    }
-    // Give up rather than surprise the user with audio minutes later.
-    if (++pending_notification_ticks_ > kPendingNotificationMaxTicks) {
-        ESP_LOGW(TAG, "dropping queued notification: device stayed busy");
-        pending_notification_url_.clear();
-        return;
-    }
-    if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
-        return;
-    }
-    std::string url = pending_notification_url_;
-    pending_notification_url_.clear();
-    StartNotification(std::move(url), {});
+    Schedule([this, audio_url]() { StartNotification(audio_url, {}); });
 }
 
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {

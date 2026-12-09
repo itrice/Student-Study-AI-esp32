@@ -122,6 +122,12 @@ spec:
               mountPath: /opt/xiaozhi-esp32-server/core/handle/receiveAudioHandle.py
               subPath: receiveAudioHandle.py
               readOnly: true
+            - name: study-guard
+              # Server-side dictation: fetches the word audio and pushes it into the
+              # TTS queue, so the device stays a plain client.
+              mountPath: /opt/xiaozhi-esp32-server/core/handle/study_mode.py
+              subPath: study_mode.py
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: 8003

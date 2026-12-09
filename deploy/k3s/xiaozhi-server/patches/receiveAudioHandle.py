@@ -187,7 +187,9 @@ async def startToChat(conn: "ConnectionHandler", text):
         await handleAbortMessage(conn)
 
     # 学习模式闸门：命中命令直接驱动设备，其余输入在学习模式下被忽略
-    if await handle_study_command(conn, actual_text):
+    from core.handle.study_mode import handle_study_command as _study_gate
+
+    if await _study_gate(conn, actual_text):
         return
 
     # 首先进行意图分析，使用实际文本内容

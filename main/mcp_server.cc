@@ -264,14 +264,6 @@ void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender) 
             ReplyError(context, -32602, error, response_sender);
             return;
         }
-        // Study mode: everything except the dictation controls is refused, so a
-        // stray sentence cannot repoint the backend or start unrelated actions.
-        if (Application::GetInstance().AreToolsRestricted() &&
-            strncmp(name->valuestring, "self.dictation.", 15) != 0) {
-            ESP_LOGW(TAG, "study mode: rejected tool call %s", name->valuestring);
-            ReplyError(context, -32602, "学习中，暂不可用", response_sender);
-            return;
-        }
         if (context.modern && tool->name() == "self.camera.take_photo") {
             auto vision = cJSON_GetObjectItemCaseSensitive(extensions, kVisionExtension);
             if (!vision) {

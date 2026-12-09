@@ -256,6 +256,37 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 }
 
 void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
+    // Diagnostic: wake word stopped firing while everything looked configured,
+    // so print the microphone level to separate "no audio" from "audio but no
+    // detection". Remove once the cause is known.
+    {
+        static int64_t last_report_us = 0;
+        static uint64_t sum_abs = 0;
+        static uint64_t peak = 0;
+        static size_t samples = 0;
+        for (int16_t sample : data) {
+            const uint32_t magnitude = sample < 0 ? static_cast<uint32_t>(-sample)
+                                                  : static_cast<uint32_t>(sample);
+            sum_abs += magnitude;
+            if (magnitude > peak) {
+                peak = magnitude;
+            }
+        }
+        samples += data.size();
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us - last_report_us >= 5LL * 1000 * 1000) {
+            if (samples > 0) {
+                ESP_LOGW(TAG, "mic level: avg|x|=%u peak=%u samples=%u",
+                         static_cast<unsigned>(sum_abs / samples), static_cast<unsigned>(peak),
+                         static_cast<unsigned>(samples));
+            }
+            sum_abs = 0;
+            peak = 0;
+            samples = 0;
+            last_report_us = now_us;
+        }
+    }
+
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if ((bits & kVoiceProcessingEnabled) && !kUseAfeForVoiceProcessing) {
         OutputRawAudio(data);
