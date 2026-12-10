@@ -1,6 +1,6 @@
+import inspect
 import time
 import json
-import re
 import asyncio
 from typing import TYPE_CHECKING
 
@@ -14,99 +14,15 @@ from core.handle.sendAudioHandle import send_stt_message, SentenceType
 
 TAG = __name__
 
-# ---------------------------------------------------------------------------
-# 学习模式闸门（本地补丁）
-#
-# 听写期间不能让大模型参与：它会寒暄、会编词表，更会去调用 play_music、change_role
-# 这类服务端工具。这里在“识别文本 -> 大模型”之间直接拦一道：
-#   * 开始听写的说法 -> 置位 study_mode，调用设备端听写工具，然后 return
-#   * study_mode 内的白名单命令 -> 调用对应设备工具，然后 return
-#   * study_mode 内的其他任何话 -> 直接忽略（不进 LLM、不出声、无副作用）
-#   * 不在 study_mode -> 返回 False，走原本流程
-#
-# 升级 xiaozhi-server 镜像后需要重新生成本文件（对照上游的同名文件）。
-# ---------------------------------------------------------------------------
 
-STUDY_START_WORDS = (
-    "开始语文听写",
-    "语文听写",
-    "开始英语听写",
-    "英语听写",
-    "开始听写",
-)
-
-STUDY_COMMANDS = (
-    (("听写完成", "听写结束", "结束听写", "写完了"), "self.dictation.stop", True),
-    (("再播放一遍", "再读一遍", "重复一遍", "再放一遍"), "self.dictation.repeat", False),
-    (("下一个", "下一条", "下一个词", "下一题"), "self.dictation.next", False),
-    (("上一个", "上一条", "上一个词"), "self.dictation.prev", False),
-)
-
-_PUNCT_RE = re.compile(r"[\s。，、！？,.!?\"'“”‘’：:；;]")
-
-
-def _normalize_command(text: str) -> str:
-    return _PUNCT_RE.sub("", text or "")
-
-
-async def _call_device_tool(conn, name: str, args: dict):
-    """直接调用设备端 MCP 工具，不经过大模型。
-
-    设备上报的工具名是 "self.dictation.start"，而 MCPClient 内部按净化名
-    （非字母数字转下划线）存放，所以这里必须转换后再调用，否则会报“工具不存在”。
-    """
-    client = getattr(conn, "mcp_client", None)
-    if not client:
-        conn.logger.bind(tag=TAG).warning(f"学习模式：设备 MCP 客户端不可用，跳过 {name}")
-        return
+def _supports_kwarg(func, name):
+    """目标镜像与上游仓库的 chat/handle_user_intent 签名不同（旧镜像没有
+    speaker 参数）。照抄上游写法会在旧镜像上抛 TypeError，整条连接被关闭，
+    设备表现为“显示聆听中，说话没反应”。这里按实际签名决定要不要传。"""
     try:
-        from core.providers.tools.device_mcp.mcp_handler import call_mcp_tool
-        from core.utils.util import sanitize_tool_name
-
-        sanitized = sanitize_tool_name(name)
-        if not client.has_tool(sanitized):
-            conn.logger.bind(tag=TAG).warning(
-                f"学习模式：设备未提供工具 {name}（净化名 {sanitized}）"
-            )
-            return
-        await call_mcp_tool(conn, client, sanitized, json.dumps(args, ensure_ascii=False))
-    except Exception as exc:  # noqa: BLE001 - 学习模式不能因为一次调用失败就中断
-        conn.logger.bind(tag=TAG).warning(f"学习模式：调用 {name} 失败: {exc}")
-
-
-async def handle_study_command(conn, text: str) -> bool:
-    """True 表示这句话已被学习模式消费，不能再进入大模型。"""
-    normalized = _normalize_command(text)
-    if not normalized:
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
         return False
-
-    for word in STUDY_START_WORDS:
-        if word in normalized:
-            subject = "english" if "英语" in normalized else "chinese"
-            conn.study_mode = True
-            await send_stt_message(conn, text)
-            await _call_device_tool(
-                conn, "self.dictation.start", {"subject": subject, "scope": "new"}
-            )
-            conn.logger.bind(tag=TAG).info(f"学习模式：开始 {subject} 听写")
-            return True
-
-    if not getattr(conn, "study_mode", False):
-        return False
-
-    for words, tool_name, ends_session in STUDY_COMMANDS:
-        if any(word in normalized for word in words):
-            await send_stt_message(conn, text)
-            await _call_device_tool(conn, tool_name, {})
-            if ends_session:
-                conn.study_mode = False
-            conn.logger.bind(tag=TAG).info(f"学习模式：执行 {tool_name}")
-            return True
-
-    # 学习模式里任何非命令的输入都被吞掉：不进 LLM，就不会答话、不会调工具。
-    conn.logger.bind(tag=TAG).info(f"学习模式：忽略非命令输入「{text}」")
-    return True
-
 
 
 async def handleAudioMessage(conn: "ConnectionHandler", pcm_frame):
@@ -135,7 +51,8 @@ async def resume_vad_detection(conn: "ConnectionHandler"):
     conn.just_woken_up = False
 
 
-async def startToChat(conn: "ConnectionHandler", text):
+async def startToChat(conn: "ConnectionHandler", text, speaker=None):
+    """speaker: 本轮声纹身份快照，随调用链传递（旧镜像没有该参数，会被忽略）。"""
     # 检查输入是否是JSON格式（包含说话人信息）
     speaker_name = None
     actual_text = text
@@ -150,7 +67,7 @@ async def startToChat(conn: "ConnectionHandler", text):
                 conn.logger.bind(tag=TAG).info(f"解析到说话人信息: {speaker_name}")
 
                 # 仅在该说话人首次出现时保留 {"speaker":...} JSON，让模型自然称呼一次；
-                # 后续轮降为纯文本，避免每轮重复出现名字诱导模型反复称呼
+                # 后续每轮降为纯文本，避免重复出现名字诱导模型反复称呼
                 if speaker_name not in conn.introduced_speakers:
                     conn.introduced_speakers.add(speaker_name)
                     actual_text = text
@@ -186,14 +103,19 @@ async def startToChat(conn: "ConnectionHandler", text):
     if conn.client_is_speaking and conn.client_listen_mode != "manual":
         await handleAbortMessage(conn)
 
-    # 学习模式闸门：命中命令直接驱动设备，其余输入在学习模式下被忽略
+    # 学习模式闸门（本地补丁）：
+    #   命中学习命令 -> 由 study_mode 直接驱动播放/设备推页，不进入大模型；
+    #   学习模式内的非命令输入 -> 被拦截并限流提醒，绝不进入大模型。
     from core.handle.study_mode import handle_study_command as _study_gate
 
     if await _study_gate(conn, actual_text):
         return
 
     # 首先进行意图分析，使用实际文本内容
-    intent_handled = await handle_user_intent(conn, actual_text)
+    if speaker is not None and _supports_kwarg(handle_user_intent, "speaker"):
+        intent_handled = await handle_user_intent(conn, actual_text, speaker=speaker)
+    else:
+        intent_handled = await handle_user_intent(conn, actual_text)
 
     if intent_handled:
         # 如果意图已被处理，不再进行聊天
@@ -205,7 +127,10 @@ async def startToChat(conn: "ConnectionHandler", text):
     # 准备开始新会话
     conn.client_abort = False
 
-    conn.executor.submit(conn.chat, actual_text)
+    if speaker is not None and _supports_kwarg(conn.chat, "speaker"):
+        conn.executor.submit(conn.chat, actual_text, depth=0, speaker=speaker)
+    else:
+        conn.executor.submit(conn.chat, actual_text)
 
 
 async def no_voice_close_connect(conn: "ConnectionHandler", have_voice):

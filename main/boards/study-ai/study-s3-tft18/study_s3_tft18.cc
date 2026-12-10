@@ -106,6 +106,12 @@ private:
 
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
+            // In a server-owned study session the key is the hands-free fallback
+            // for "下一个": report it as a spoken command instead of opening chat.
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                StudyController::GetInstance().ReportStudyKey("下一个");
+                return;
+            }
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();

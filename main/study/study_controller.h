@@ -45,6 +45,20 @@ public:
     void RepeatDictation();
     void StopDictation();
 
+    // Server-driven study mode (xiaozhi-server study_mode.py). The server owns
+    // the session; the device only fetches pages, shows status and reports key
+    // presses. All of these are safe to call from the MCP/websocket task.
+    void ShowPageFromServer(const std::string& url);
+    void ShowStatusFromServer(const std::string& text);
+    void SetStudyModeFromServer(bool active);
+    // End a server-owned session on the device side: clear the mode flag and the
+    // status strip. Exposed as `self.study.stop` so the model always has a real
+    // tool to call when the child asks to stop studying; without it the model
+    // tends to speak the tool name instead ("self_study_stop{}").
+    void StopStudyFromServer();
+    bool IsStudyModeActive() const { return study_mode_active_; }
+    void ReportStudyKey(const std::string& command);
+
     // Human readable state for the MCP tools; never blocks on the network.
     std::string DescribeStatus();
 
@@ -62,11 +76,18 @@ private:
         kDictationNext,
         kDictationRepeat,
         kDictationStop,
+        kStudyShowPage,
+        kStudyStatusText,
     };
 
     struct CommandMessage {
         Command command = Command::kReloadQueue;
         int value = 0;
+        // FreeRTOS queues copy this struct byte for byte, so the payload must be
+        // inline storage: an std::string member would leave the queue holding a
+        // pointer into the sender's local temporary. 257 bytes covers an
+        // absolute page URL (256) plus the terminator.
+        char text[257] = {};
     };
 
     StudyController() = default;
@@ -77,9 +98,11 @@ private:
 
     void WorkerLoop();
     void Handle(Command command, int value);
+    void Handle(CommandMessage& message);
     void LoadCurrentPage();
     const StudyItem* CurrentItemLocked() const;
     void Enqueue(Command command, int value = 0);
+    void EnqueueText(Command command, const std::string& text);
     void ScheduleRetry();
     void CancelRetry();
 
@@ -101,6 +124,15 @@ private:
     std::string last_error_;
 
     uint8_t* frame_ = nullptr;
+
+    // Last page requested by the server, kept so a repeated request can be
+    // conditional (If-None-Match) and a different page never reuses the ETag.
+    std::string server_page_url_;
+    std::string server_page_etag_;
+
+    // True while the server owns a study session. Written from the MCP task,
+    // read from the button task; a plain bool is enough for a UI hint.
+    volatile bool study_mode_active_ = false;
 
     int pomodoro_remaining_s_ = 0;
     bool pomodoro_running_ = false;

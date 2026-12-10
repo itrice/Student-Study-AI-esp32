@@ -72,6 +72,9 @@ void Application::Initialize() {
     display->SetupUI();
     // Print board name/version info
     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
+    // One early, greppable line: "Study logs" readers use it to confirm which
+    // build a board is running without waiting for the OTA round-trip.
+    ESP_LOGI(TAG, "Firmware %s", SystemInfo::GetUserAgent().c_str());
 
     // Setup the audio service
     auto codec = board.GetAudioCodec();
@@ -1429,6 +1432,15 @@ bool Application::CanEnterSleepMode() {
 
 void Application::RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback) {
     mcp_broadcast_callback_ = std::move(callback);
+}
+
+void Application::SendProtocolJson(const std::string& json) {
+    // Always schedule to run in main task for thread safety
+    Schedule([this, json]() {
+        if (protocol_) {
+            protocol_->SendProtocolJson(json);
+        }
+    });
 }
 
 void Application::SendMcpMessage(const std::string& payload) {

@@ -14,10 +14,10 @@
 
 namespace {
 
-// Learning backend, reached directly through its NodePort. The .home.arpa
-// hostname only resolves through a Windows hosts entry, so the device cannot use
-// it, and the frontend nginx sits in front of the API but adds nothing we need.
-constexpr char kDefaultBaseUrl[] = "http://192.168.1.66:30082";
+// Learning backend. PROD serves every endpoint the device needs (queue, page,
+// dictation, OGG audio); the k3s dev NodePort does not. The .home.arpa hostname
+// only resolves through a Windows hosts entry, so the device cannot use it.
+constexpr char kDefaultBaseUrl[] = "http://192.168.1.66:3000";
 constexpr char kNamespace[] = "study";
 constexpr char kBaseUrlKey[] = "base_url";
 constexpr int kHttpTimeoutMs = 10000;

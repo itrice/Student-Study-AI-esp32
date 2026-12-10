@@ -3,7 +3,9 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 #include "application.h"
@@ -89,8 +91,8 @@ void StudyController::Initialize(StudyPageSink* sink) {
 void StudyController::RegisterMcpTools() {
     auto& server = McpServer::GetInstance();
 
-    server.AddTool("self.study.next", "Show the next item on the e-paper display.",
-                   PropertyList(), [](const PropertyList&) -> ToolResult {
+    server.AddTool("self.study.next", "Show the next item on the e-paper display.", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().Next();
                        return std::string("ok");
                    });
@@ -123,16 +125,15 @@ void StudyController::RegisterMcpTools() {
         [](const PropertyList& properties) -> ToolResult {
             const std::string url = properties["url"].value<std::string>();
             if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
-                return std::unexpected(
-                    std::string("url must start with http:// or https://"));
+                return std::unexpected(std::string("url must start with http:// or https://"));
             }
             StudyClient::GetInstance().SetBaseUrl(url);
             StudyController::GetInstance().RequestQueueReload();
             return std::string("ok");
         });
 
-    server.AddTool("self.study.reload", "Reload the study queue from the backend.",
-                   PropertyList(), [](const PropertyList&) -> ToolResult {
+    server.AddTool("self.study.reload", "Reload the study queue from the backend.", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().RequestQueueReload();
                        return std::string("reloading");
                    });
@@ -142,14 +143,62 @@ void StudyController::RegisterMcpTools() {
                        return StudyController::GetInstance().DescribeStatus();
                    });
 
-    server.AddTool("self.pomodoro.start", "Start a focus timer on the study device.",
-                   PropertyList({Property("minutes", kPropertyTypeInteger, 25, 1,
-                                          kPomodoroMaxMinutes)}),
+    // Server-driven study mode: xiaozhi-server decides what to show (dictation
+    // progress, math pages) and calls these; the device just executes.
+    server.AddTool(
+        "self.study.show_page",
+        "Fetch a study page URL and show it on the e-paper panel. Used by the "
+        "server-owned math session.",
+        PropertyList({Property("url", kPropertyTypeString).SetMaxLength(256)}),
+        [](const PropertyList& properties) -> ToolResult {
+            const std::string url = properties["url"].value<std::string>();
+            if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0 &&
+                url.rfind("/api/", 0) != 0) {
+                return std::unexpected(std::string("url must be absolute or start with /api/"));
+            }
+            StudyController::GetInstance().ShowPageFromServer(url);
+            return std::string("ok");
+        });
+
+    server.AddTool("self.study.status_text",
+                   "Show a short status on the panel status bar, for example 'CN 3/25'. "
+                   "Pass an empty string to clear it.",
+                   PropertyList({Property("text", kPropertyTypeString).SetMaxLength(32)}),
                    [](const PropertyList& properties) -> ToolResult {
-                       const int minutes = properties["minutes"].value<int>();
-                       StudyController::GetInstance().StartPomodoro(minutes);
-                       return std::string("started");
+                       StudyController::GetInstance().ShowStatusFromServer(
+                           properties["text"].value<std::string>());
+                       return std::string("ok");
                    });
+
+    server.AddTool("self.study.set_mode",
+                   "Enter or leave study mode. While active the device reports its keys to "
+                   "the server and shows the study status strip.",
+                   PropertyList({Property("active", kPropertyTypeBoolean, true)}),
+                   [](const PropertyList& properties) -> ToolResult {
+                       StudyController::GetInstance().SetStudyModeFromServer(
+                           properties["active"].value<bool>());
+                       return std::string("ok");
+                   });
+
+    // A real tool for "stop studying". The model answers "结束学习" by calling a
+    // tool; when no stop tool exists it says the tool name out loud instead
+    // (the reported "self_study_stop{}"). This only clears the device side; the
+    // server-owned session state lives in study_mode.py.
+    server.AddTool("self.study.stop",
+                   "Stop studying: leave study mode and clear the study status strip.",
+                   PropertyList(), [](const PropertyList&) -> ToolResult {
+                       StudyController::GetInstance().StopStudyFromServer();
+                       return std::string("ok");
+                   });
+
+    server.AddTool(
+        "self.pomodoro.start", "Start a focus timer on the study device.",
+        PropertyList({Property("minutes", kPropertyTypeInteger, 25, 1, kPomodoroMaxMinutes)}),
+        [](const PropertyList& properties) -> ToolResult {
+            const int minutes = properties["minutes"].value<int>();
+            StudyController::GetInstance().StartPomodoro(minutes);
+            return std::string("started");
+        });
 
     server.AddTool("self.pomodoro.stop", "Stop the focus timer.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
@@ -162,33 +211,19 @@ void StudyController::RegisterMcpTools() {
     // local session played the wrong audio and bypassed the study-mode gate.
 }
 
-void StudyController::RequestQueueReload() {
-    Enqueue(Command::kReloadQueue);
-}
+void StudyController::RequestQueueReload() { Enqueue(Command::kReloadQueue); }
 
-void StudyController::Next() {
-    Enqueue(Command::kNext);
-}
+void StudyController::Next() { Enqueue(Command::kNext); }
 
-void StudyController::Prev() {
-    Enqueue(Command::kPrev);
-}
+void StudyController::Prev() { Enqueue(Command::kPrev); }
 
-void StudyController::ToggleAnswer() {
-    Enqueue(Command::kToggleAnswer);
-}
+void StudyController::ToggleAnswer() { Enqueue(Command::kToggleAnswer); }
 
-void StudyController::PlayCurrentAudio() {
-    Enqueue(Command::kPlayAudio);
-}
+void StudyController::PlayCurrentAudio() { Enqueue(Command::kPlayAudio); }
 
-void StudyController::StartPomodoro(int minutes) {
-    Enqueue(Command::kStartPomodoro, minutes);
-}
+void StudyController::StartPomodoro(int minutes) { Enqueue(Command::kStartPomodoro, minutes); }
 
-void StudyController::StopPomodoro() {
-    Enqueue(Command::kStopPomodoro);
-}
+void StudyController::StopPomodoro() { Enqueue(Command::kStopPomodoro); }
 
 void StudyController::StartDictation(const std::string& subject, const std::string& scope) {
     {
@@ -199,16 +234,39 @@ void StudyController::StartDictation(const std::string& subject, const std::stri
     Enqueue(Command::kDictationStart);
 }
 
-void StudyController::NextDictation() {
-    Enqueue(Command::kDictationNext);
+void StudyController::NextDictation() { Enqueue(Command::kDictationNext); }
+
+void StudyController::RepeatDictation() { Enqueue(Command::kDictationRepeat); }
+
+void StudyController::StopDictation() { Enqueue(Command::kDictationStop); }
+
+void StudyController::ShowPageFromServer(const std::string& url) {
+    EnqueueText(Command::kStudyShowPage, url);
 }
 
-void StudyController::RepeatDictation() {
-    Enqueue(Command::kDictationRepeat);
+void StudyController::ShowStatusFromServer(const std::string& text) {
+    EnqueueText(Command::kStudyStatusText, text);
 }
 
-void StudyController::StopDictation() {
-    Enqueue(Command::kDictationStop);
+void StudyController::SetStudyModeFromServer(bool active) {
+    study_mode_active_ = active;
+    ESP_LOGI(TAG, "study mode %s", active ? "on" : "off");
+}
+
+void StudyController::StopStudyFromServer() {
+    SetStudyModeFromServer(false);
+    EnqueueText(Command::kStudyStatusText, "");
+}
+
+void StudyController::ReportStudyKey(const std::string& command) {
+    if (command.empty()) {
+        return;
+    }
+    // Sent as a synthetic spoken command so the server treats a key press exactly
+    // like speech: it goes through the same ASR-text gate (study_mode.py) and is
+    // rejected the same way when study mode is not active.
+    Application::GetInstance().SendProtocolJson(
+        "{\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + command + "\"}");
 }
 
 void StudyController::Enqueue(Command command, int value) {
@@ -223,17 +281,33 @@ void StudyController::Enqueue(Command command, int value) {
     }
 }
 
-void StudyController::WorkerEntry(void* arg) {
-    static_cast<StudyController*>(arg)->WorkerLoop();
+void StudyController::EnqueueText(Command command, const std::string& text) {
+    if (commands_ == nullptr) {
+        return;
+    }
+    CommandMessage message;
+    message.command = command;
+    if (!text.empty()) {
+        const size_t length = std::min(text.size(), sizeof(message.text) - 1);
+        memcpy(message.text, text.data(), length);
+        message.text[length] = '\0';
+    }
+    if (xQueueSend(commands_, &message, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "command queue full, dropping %d", static_cast<int>(command));
+    }
 }
 
+void StudyController::WorkerEntry(void* arg) { static_cast<StudyController*>(arg)->WorkerLoop(); }
+
 void StudyController::WorkerLoop() {
+    // One message reused across iterations; the text buffer is plain storage, so
+    // nothing here allocates per command.
     CommandMessage message;
     while (true) {
         if (xQueueReceive(commands_, &message, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        Handle(message.command, message.value);
+        Handle(message);
     }
 }
 
@@ -248,8 +322,8 @@ void StudyController::PomodoroTickEntry(void* arg) {
         if (self->pomodoro_remaining_s_ > 0) {
             self->pomodoro_remaining_s_--;
         }
-        const int step = self->partial_refresh_ ? kPomodoroStepSecondsPartial
-                                                : kPomodoroStepSecondsFull;
+        const int step =
+            self->partial_refresh_ ? kPomodoroStepSecondsPartial : kPomodoroStepSecondsFull;
         if (self->pomodoro_remaining_s_ == 0 || self->pomodoro_remaining_s_ % step == 0) {
             enqueue = true;
         }
@@ -288,7 +362,9 @@ const StudyItem* StudyController::CurrentItemLocked() const {
     return &queue_.items[static_cast<size_t>(index_)];
 }
 
-void StudyController::Handle(Command command, int value) {
+void StudyController::Handle(CommandMessage& message) {
+    const Command command = message.command;
+    const int value = message.value;
     switch (command) {
         case Command::kReloadQueue: {
             StudyQueue queue;
@@ -335,7 +411,9 @@ void StudyController::Handle(Command command, int value) {
                 }
             }
             if (!has_items) {
-                Handle(Command::kReloadQueue, 0);
+                message.command = Command::kReloadQueue;
+                message.value = 0;
+                Handle(message);
                 return;
             }
             LoadCurrentPage();
@@ -446,8 +524,8 @@ void StudyController::Handle(Command command, int value) {
 
             std::vector<DictationItem> items;
             std::string error;
-            if (!StudyClient::GetInstance().FetchDictation(subject, scope, kDictationMaxItems, items,
-                                                           error)) {
+            if (!StudyClient::GetInstance().FetchDictation(subject, scope, kDictationMaxItems,
+                                                           items, error)) {
                 ESP_LOGE(TAG, "dictation fetch failed: %s", error.c_str());
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("no words");
@@ -512,6 +590,47 @@ void StudyController::Handle(Command command, int value) {
             ESP_LOGI(TAG, "dictation stopped");
             break;
         }
+
+        case Command::kStudyShowPage: {
+            // The server decided what belongs on the panel; fetch it and push.
+            // A 409 (page unfit) keeps the previous content, so only log.
+            const std::string url(message.text);
+            if (url.empty()) {
+                break;
+            }
+            std::string error;
+            std::string response_etag;
+            const bool same_page = (url == server_page_url_);
+            int result = StudyClient::GetInstance().FetchPage(
+                url, same_page ? server_page_etag_ : "", frame_, response_etag, error);
+            if (result == 0 && !same_page) {
+                // The cached ETag belonged to another page; fetch unconditionally.
+                result =
+                    StudyClient::GetInstance().FetchPage(url, "", frame_, response_etag, error);
+            }
+            if (result <= 0) {
+                ESP_LOGE(TAG, "server page %s failed: %s", url.c_str(),
+                         result < 0 ? error.c_str() : "304 without local copy");
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("page error");
+                }
+                break;
+            }
+            server_page_url_ = url;
+            server_page_etag_ = response_etag;
+            if (sink_ != nullptr) {
+                sink_->ShowPage(frame_);
+            }
+            ESP_LOGI(TAG, "server page shown: %s", url.c_str());
+            break;
+        }
+
+        case Command::kStudyStatusText: {
+            if (sink_ != nullptr) {
+                sink_->ShowStatus(std::string(message.text));
+            }
+            break;
+        }
     }
 }
 
@@ -546,7 +665,8 @@ void StudyController::PlayDictationItemLocked() {
     }
 }
 
-void StudyController::LoadCurrentPage() {    StudyItem item;
+void StudyController::LoadCurrentPage() {
+    StudyItem item;
     bool same_page = false;
     std::string etag;
     std::string mode;
@@ -568,13 +688,13 @@ void StudyController::LoadCurrentPage() {    StudyItem item;
 
     std::string error;
     std::string response_etag;
-    int result = StudyClient::GetInstance().FetchPage(item.UrlFor(mode), etag, frame_,
-                                                      response_etag, error);
+    int result =
+        StudyClient::GetInstance().FetchPage(item.UrlFor(mode), etag, frame_, response_etag, error);
 
     // A 304 only helps when the frame on the panel is still the same page.
     if (result == 0 && !same_page) {
-        result = StudyClient::GetInstance().FetchPage(item.UrlFor(mode), "", frame_,
-                                                      response_etag, error);
+        result = StudyClient::GetInstance().FetchPage(item.UrlFor(mode), "", frame_, response_etag,
+                                                      error);
     }
 
     if (result < 0) {
@@ -602,12 +722,10 @@ void StudyController::LoadCurrentPage() {    StudyItem item;
     if (sink_ != nullptr) {
         sink_->ShowPage(frame_);
         char status[24];
-        snprintf(status, sizeof(status), "%d/%d %s", position, total,
-                 mode == "answer" ? "A" : "Q");
+        snprintf(status, sizeof(status), "%d/%d %s", position, total, mode == "answer" ? "A" : "Q");
         sink_->ShowStatus(status);
     }
-    ESP_LOGI(TAG, "page shown: item %s (%s) %d/%d", item.id.c_str(), mode.c_str(), position,
-             total);
+    ESP_LOGI(TAG, "page shown: item %s (%s) %d/%d", item.id.c_str(), mode.c_str(), position, total);
 }
 
 std::string StudyController::DescribeStatus() {
@@ -617,8 +735,8 @@ std::string StudyController::DescribeStatus() {
     if (queue_.items.empty()) {
         text = "学习内容还没有加载";
     } else {
-        text = "当前第 " + std::to_string(index_ + 1) + "/" +
-               std::to_string(queue_.items.size()) + " 项";
+        text = "当前第 " + std::to_string(index_ + 1) + "/" + std::to_string(queue_.items.size()) +
+               " 项";
         const StudyItem* item = CurrentItemLocked();
         if (item != nullptr) {
             if (!item->subject.empty()) {
@@ -633,8 +751,8 @@ std::string StudyController::DescribeStatus() {
 
     if (pomodoro_running_) {
         char buffer[48];
-        snprintf(buffer, sizeof(buffer), "，番茄钟剩余 %d 分 %d 秒",
-                 pomodoro_remaining_s_ / 60, pomodoro_remaining_s_ % 60);
+        snprintf(buffer, sizeof(buffer), "，番茄钟剩余 %d 分 %d 秒", pomodoro_remaining_s_ / 60,
+                 pomodoro_remaining_s_ % 60);
         text += buffer;
     }
 

@@ -90,6 +90,38 @@ print(g.compose_sentence(g.fetch_summary("http://10.43.215.87")["tasks"]))
 '@ | kubectl exec -i -n xiaozhi deploy/xiaozhi-server -c server -- sh -c 'cd /opt/xiaozhi-esp32-server && python -'
 ```
 
+## 学习模式闸门（`patches/`）
+
+`patches/study_mode.py` 与 `patches/receiveAudioHandle.py` 是设备学习会话的服务端
+状态机：`开始学习` → 追问科目 → 听写/数学；学习期间只有白名单命令会执行，其余
+输入不进大模型。它们通过 `xiaozhi-study-guard` ConfigMap 挂进容器（见
+`deployment.yaml`），**只烧固件不会生效**。
+
+更新流程：
+
+```powershell
+kubectl create configmap xiaozhi-study-guard -n xiaozhi `
+  --from-file=study_mode.py=deploy/k3s/xiaozhi-server/patches/study_mode.py `
+  --from-file=receiveAudioHandle.py=deploy/k3s/xiaozhi-server/patches/receiveAudioHandle.py `
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout restart deployment/xiaozhi-server -n xiaozhi
+```
+
+部署前的两个关键约束：
+
+- 镜像 `server_latest` 的 `handle_user_intent` / `conn.chat` 不接收 `speaker` 参数，
+  补丁用 `inspect.signature` 判断后再传；照抄上游带 `speaker=` 会 `TypeError`
+  并关闭连接（设备表现为"聆听中不说话也没反应"）。
+- 自发的提示语必须先 `send_tts_message(conn, "start")`，否则设备不在 speaking
+  状态，会把音频丢掉。
+
+默认 `STUDY_API_BASE` 是节点 IP `http://192.168.1.66:3000`（集群 Pod 能直接到达），
+`STUDY_REPEAT_TIMES` 默认 3。部署后可用假设备脚本验证：
+
+```powershell
+python deploy\local\xiaozhi-server\tools\fake_device_test.py ws://192.168.1.66:8000/xiaozhi/v1/
+```
+
 ## 从零重建
 
 ```powershell

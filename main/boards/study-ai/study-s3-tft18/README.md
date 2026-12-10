@@ -67,11 +67,20 @@ INMP441 的 `L/R` 接 GND，`VDD` 接 3V3；MAX98357A `VIN` 接 5V，`SD` 悬空
 
 ## 构建与烧录
 
+版本号由 `config.json` 的 `"version"`（`0.1.0`）加构建时间生成，例如
+`0.1.0.202612101503`，会写进固件的 app 描述，串口日志第一屏和 OTA 都能看到。
+
 ```powershell
 . .\scripts\activate_idf.ps1
+# 直接构建（产物在 build/）
 python scripts/build.py study-ai/study-s3-tft18 --language zh-CN --wake-word nihaoxiaozhi
-python -m esptool --chip esp32s3 -p COM3 -b 460800 write-flash 0x0 build/merged-binary.bin
+
+# 构建并发布到共享盘，文件名带版本号：study-ai-study-tft-18_v<版本>_app.bin
+.\scripts\publish_study_firmware.ps1 -Only study-tft-18
 ```
+
+烧录用 `scripts/flash_study_firmware.ps1`（默认写合并镜像；`-AppOnly` 保留 NVS 和
+Wi-Fi 配置），日志到共享盘看，见 `deploy/local/README.md` 的「日志」一节。
 
 烧完串口应能看到：
 
