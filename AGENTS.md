@@ -62,6 +62,9 @@ python3 scripts/build.py --list-boards
 # Canonical variant build
 python3 scripts/build.py <board-directory> --name <variant-name>
 
+# Versioned firmware artifact for the shared folder
+python scripts/build.py <board-directory> --name <variant-name> --artifacts <dir>
+
 # Host-side build tests
 python3 -m unittest discover -s scripts/tests -v
 

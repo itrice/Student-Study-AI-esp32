@@ -1,0 +1,9 @@
+# Model weights (900 MB) are downloaded, not tracked.
+models/
+# Runtime output of the local server.
+xiaozhi-server/tmp/
+xiaozhi-server/data/bin/
+__pycache__/
+*.pyc
+# Local-only config contains API keys; the example file is tracked instead.
+xiaozhi-server/data/.config.yaml

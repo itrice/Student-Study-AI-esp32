@@ -7,6 +7,7 @@ import zipfile
 import argparse
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Optional
 from pathlib import Path
@@ -55,12 +56,60 @@ def _emit_build_stage(stage: str) -> None:
 
 
 def get_project_version() -> Optional[str]:
-    """Read set(PROJECT_VER "x.y.z") from root CMakeLists.txt"""
+    """Read the repository default version from root CMakeLists.txt.
+
+    CMakeLists.txt keeps the literal in XIAOZHI_DEFAULT_PROJECT_VER because
+    set(PROJECT_VER) itself may name a variable; older revisions put the literal
+    directly in set(PROJECT_VER "..."), so both spellings are accepted.
+    """
     with Path("CMakeLists.txt").open(encoding='utf-8') as f:
         for line in f:
-            if line.startswith("set(PROJECT_VER"):
+            if "XIAOZHI_DEFAULT_PROJECT_VER" in line and line.strip().startswith("set("):
                 return line.split("\"")[1]
+    with Path("CMakeLists.txt").open(encoding='utf-8') as f:
+        for line in f:
+            if line.strip().startswith("set(PROJECT_VER"):
+                value = line.split("\"")[1]
+                if value and not value.startswith("$"):
+                    return value
     return None
+
+
+_VERSION_BASE_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
+# The stamped version is "x.y.z.<yyyymmddHHMM>". Kept as dot-separated
+# numbers because the firmware's OTA comparison splits on '.' and parses each
+# segment as an integer.
+
+
+def resolve_project_version(version_base: Optional[str]) -> str:
+    """Return the version stamped into the app descriptor for this build.
+
+    A board that declares "version" in config.json gets "<base>.<yyyymmddHHMM>":
+    monotonic without manual bookkeeping, and still a dot-separated number so
+    Ota::IsNewVersionAvailable() can compare it. Boards without a base keep the
+    plain PROJECT_VER so this repository's release flow (scripts/publish_firmware.py
+    insists on x.y.z) is unaffected.
+    """
+    default_version = get_project_version()
+    if version_base is None:
+        return default_version or "1"
+    if not isinstance(version_base, str) or not _VERSION_BASE_PATTERN.match(version_base):
+        raise ValueError(
+            'config.json "version" must look like "0.1.0"; '
+            "the build appends a yyyymmddHHMM build stamp"
+        )
+    return f"{version_base}.{time.strftime('%Y%m%d%H%M')}"
+
+
+def _get_version_base(cfg: dict, cfg_path: Path) -> Optional[str]:
+    """Read the optional config.json "version" base, validating its shape."""
+    base = cfg.get("version")
+    if base is None:
+        return None
+    if not isinstance(base, str) or not _VERSION_BASE_PATTERN.match(base):
+        raise ValueError(f'{cfg_path}: "version" must look like "0.1.0"')
+    return base
+
 
 def _get_idf_command() -> list[str]:
     """Get the command used to invoke the active ESP-IDF."""
@@ -102,6 +151,25 @@ def zip_bin(name: str, version: str) -> None:
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
         zipf.write("build/merged-binary.bin", arcname="merged-binary.bin")
     print(f"zip bin to {output_path} done")
+
+
+def copy_versioned_bins(name: str, version: str, out_dir: Path) -> list[Path]:
+    """Copy the app and merged images under versioned names into out_dir.
+
+    Naming the files with the version makes it obvious which build a board is
+    running; build/ keeps the generic names that esptool and idf.py expect.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = []
+    for source_name, suffix in (("xiaozhi.bin", "app"), ("merged-binary.bin", "merged")):
+        source = Path("build") / source_name
+        if not source.exists():
+            raise RuntimeError(f"build/{source_name} was not produced")
+        target = out_dir / f"{name}_v{version}_{suffix}.bin"
+        target.write_bytes(source.read_bytes())
+        targets.append(target)
+        print(f"versioned {suffix} image: {target}")
+    return targets
 
 
 def _get_manufacturer(cfg: dict) -> Optional[str]:
@@ -1601,6 +1669,7 @@ def build_board(
     wake_word: Optional[str] = None,
     build_options: Optional[dict[str, object]] = None,
     idf_version: tuple[int, int, int] = (6, 0, 0),
+    artifact_dir: Optional[str] = None,
 ) -> None:
     """Compile one specified variant of the specified board type.
 
@@ -1612,6 +1681,7 @@ def build_board(
         language: optional locale such as zh-CN; defaults to en-US when omitted
         wake_word: optional model/alias; otherwise selected from language and board support
         build_options: optional semantic, board-validated option values
+        artifact_dir: optional directory that receives <name>_v<version>_{app,merged}.bin
     """
     cfg_path = _BOARDS_DIR / Path(board_type) / config_filename
     if not cfg_path.exists():
@@ -1623,6 +1693,10 @@ def build_board(
 
     with cfg_path.open(encoding='utf-8') as f:
         cfg = json.load(f)
+    # Boards that opt in with config.json "version" get a build-stamped version
+    # so flashed firmware is always distinguishable from an older build.
+    project_version = resolve_project_version(_get_version_base(cfg, cfg_path))
+    print(f"Firmware Version: {project_version}")
     target = cfg["target"]
     reported_type = _get_reported_type(cfg)
     preview = cfg.get("preview", False)
@@ -1755,10 +1829,14 @@ def build_board(
             )
         for item in sdkconfig_append:
             print(f"sdkconfig_append: {item}")
+        print(f"firmware_version: {project_version}")
 
         _emit_build_stage("dependencies_resolving")
         os.environ.pop("IDF_TARGET", None)
         _prepare_target(target, preview)
+        # CMakeLists.txt reads this so the stamped version lands in the app
+        # descriptor (visible in OTA hello, serial logs and firmware filenames).
+        os.environ["XIAOZHI_PROJECT_VER"] = project_version
         _configure_build(
             target,
             sdkconfig_append,
@@ -1776,6 +1854,9 @@ def build_board(
         # merge-bin
         _emit_build_stage("packaging")
         merge_bin(preview)
+
+        if artifact_dir is not None:
+            copy_versioned_bins(final_name, project_version, Path(artifact_dir))
 
         if create_zip:
             zip_bin(final_name, project_version)
@@ -1890,6 +1971,15 @@ def main(argv: Optional[list[str]] = None) -> None:
         help=(
             "Override CONFIG_OTA_URL so the firmware talks to your own server, "
             "for example http://192.168.1.66:8003/xiaozhi/ota/"
+        ),
+    )
+    parser.add_argument(
+        "--artifacts",
+        metavar="DIR",
+        help=(
+            "Copy the built images to DIR as <name>_v<version>_app.bin and "
+            "<name>_v<version>_merged.bin. The version is stamped per build when "
+            'the board config.json declares "version" (for example "0.1.0")'
         ),
     )
     parser.add_argument(
@@ -2088,6 +2178,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             wake_word=args.wake_word,
             build_options=parsed_build_options,
             idf_version=idf_version,
+            artifact_dir=args.artifacts,
         )
 
 

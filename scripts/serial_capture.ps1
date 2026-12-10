@@ -10,25 +10,44 @@
 # so every read is guarded and the whole outer loop is retried instead of
 # letting one bad read kill the capture.
 #
-#   .\scripts\serial_capture.ps1 -Port COM7 -Minutes 20 -Out dist\serial-capture.log
+#   .\scripts\serial_capture.ps1 -Port COM7 -Minutes 20
+#   .\scripts\serial_capture.ps1 -Port COM7 -Out dist\serial-capture.log
+#
+# By default the capture lands in the shared log folder
+# (\\192.168.1.66\Extend\WorkingExtend\esp32-logs) next to the xiaozhi-server
+# log, so it can be read from any machine (scripts/study_log_server.py or
+# scripts/study_logs.sh).
 
 param(
     [string]$Port = 'COM7',
     [int]$Minutes = 20,
-    [string]$Out = 'dist/serial-capture.log',
+    [string]$Out = '\\192.168.1.66\Extend\WorkingExtend\esp32-logs\serial-capture.log',
     [int]$Baud = 115200
 )
 
 $ErrorActionPreference = 'Continue'
 
 $dir = Split-Path -Parent $Out
-if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+if ($dir -and -not (Test-Path $dir)) {
+    try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch {
+        Write-Host "cannot create $dir, falling back to dist\" -ForegroundColor Yellow
+        $Out = Join-Path 'dist' (Split-Path -Leaf $Out)
+        $dir = 'dist'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
 
 function Write-Log([string]$text) {
-    try { [System.IO.File]::AppendAllText((Resolve-Path -LiteralPath $dir).Path + '\' + (Split-Path -Leaf $Out), $text + "`r`n", [System.Text.Encoding]::UTF8) } catch {}
+    # Notepad-friendly while the capture is running, and no dependency on
+    # Resolve-Path succeeding for a UNC path.
+    try { [System.IO.File]::AppendAllText($Out, $text + "`r`n", [System.Text.Encoding]::UTF8) } catch {}
 }
 
 $deadline = (Get-Date).AddMinutes($Minutes)
+# A previous run's file is kept as .1 so one capture never mixes boots/sessions.
+if (Test-Path -LiteralPath $Out) {
+    Move-Item -LiteralPath $Out -Destination ($Out + '.1') -Force
+}
 Write-Log "=== capture start $(Get-Date -Format o) port=$Port ==="
 
 $reconnects = 0

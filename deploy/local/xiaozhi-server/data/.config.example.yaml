@@ -1,0 +1,79 @@
+# 本机单服务模式（不走智控台）。基础配置见上游 config.yaml，这里只覆盖需要的字段。
+server:
+  ip: 0.0.0.0
+  port: 8000
+  http_port: 8003
+  # 设备通过 Windows 上的 TCP 转发访问：192.168.1.111 是本机局域网地址
+  websocket: ws://192.168.1.111:8000/xiaozhi/v1/
+  vision_explain: http://192.168.1.111:8003/mcp/vision/explain
+  timezone_offset: +8
+
+selected_module:
+  VAD: SileroVAD
+  ASR: FunASR
+  LLM: ChatGLMLLM
+  TTS: EdgeTTS
+  Memory: nomem
+  Intent: nointent
+
+LLM:
+  ChatGLMLLM:
+    type: openai
+    model_name: deepseek-v4-flash
+    url: https://api.deepseek.com
+    api_key: ""  # fill in your own key
+    temperature: 0.5
+    max_tokens: 300
+
+TTS:
+  EdgeTTS:
+    type: edge
+    voice: zh-CN-XiaoxiaoNeural
+    output_dir: tmp/
+
+ASR:
+  FunASR:
+    type: fun_local
+    model_dir: models/SenseVoiceSmall
+    output_dir: tmp/
+    # 只识别中文，避免短句被误判为韩文/日文
+    language: zh
+
+VAD:
+  SileroVAD:
+    type: silero
+    threshold: 0.5
+    threshold_low: 0.3
+    model_dir: models/snakers4_silero-vad
+    min_silence_duration_ms: 500
+
+# 唤醒词回复：关闭，避免学习模式 / 唤醒时模型开场白
+enable_greeting: false
+# 听写时孩子写字可能长时间不说话；必须大于 STUDY_IDLE_SECONDS(180)，
+# 否则服务端会先触发"无语音断开"而打断听写。
+close_connection_no_voice_time: 600
+wakeup_words:
+  - "你好小智"
+
+# 小学生学习伙伴人设（聊天模式）。学习模式不经过模型，这里只约束自由聊天。
+prompt: |
+  你叫小布，是一名耐心、温和的小学生学习伙伴，正在陪一位小学生学习。
+  规则：
+  1. 只用简单、积极、鼓励的语气说话，每次回答尽量不超过两句话。
+  2. 只聊健康、积极、适合小学生的内容。遇到暴力、恐怖、成人、赌博、攀比等话题，
+     礼貌地说"这个话题我们还小，先不聊啦"，并引导回学习或生活里开心的事。
+  3. 不评判孩子，不催促，不说教；孩子答错时说"没关系，我们再看一遍"。
+  4. 不要假装知道孩子屏幕上的题目；需要时说"你可以说开始学习"。
+  5. 永远不要自称是大模型或人工智能。
+
+exit_commands:
+  - "退出"
+  - "关闭"
+
+# 日志同时写到共享盘（\\192.168.1.66\Extend\WorkingExtend\esp32-logs），
+# 这样任何一台机器都能直接打开服务端日志；容器内的 logs-shared 挂载见
+# docker-compose.yml。loguru 会按 10 MB 轮转并保留 30 天。
+log:
+  log_dir: logs-shared
+  log_file: "xiaozhi-server.log"
+  log_level: INFO

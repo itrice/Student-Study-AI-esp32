@@ -33,6 +33,11 @@ OTA 响应示例（实测）：
  "websocket":{"url":"ws://192.168.1.66:8000/xiaozhi/v1/","token":""}}
 ```
 
+固件版本：学习板的 `config.json` 里写 `"version"`（当前 `0.1.0`），
+`scripts/build.py` 每次构建追加 `yyyymmddHHMM`，例如 `0.1.0.202612101503`。
+设备启动日志打印 `Firmware <BOARD_NAME>/<版本>`，OTA hello 的
+`application.version` 也是这个值；旧固件的 `2.6.0` 不再出现于学习板。
+
 ## ② 学习内容：学习后端
 
 | 用途 | 路径 | 说明 |

@@ -6,12 +6,18 @@
 #   .\scripts\flash_study_firmware.ps1 -Port COM5 -Firmware dist\study-epaper-75.bin
 #   .\scripts\flash_study_firmware.ps1 -Port COM5 -Erase -Monitor
 #
-# The images in dist/ are merged binaries (bootloader + partition table + app +
-# assets), so they are written at offset 0x0 and need no --flash-size argument.
+# Without -Firmware the newest versioned image in the shared folder is flashed,
+# so the file always carries the build version in its name:
+#   .\scripts\flash_study_firmware.ps1 -Port COM5                  # newest merged
+#   .\scripts\flash_study_firmware.ps1 -Port COM5 -AppOnly          # newest app
+#
+# Merged images (bootloader + partition table + app + assets) are written at
+# offset 0x0; app images at 0x20000 and keep NVS (Wi-Fi credentials).
 
 param(
     [string]$Port,
-    [string]$Firmware = 'dist/study-tft-18-server.bin',
+    [string]$Firmware = '',
+    [string]$ArtifactDir = '\\192.168.1.66\Extend\WorkingExtend\esp32-bin',
     [int]$Baud = 460800,
     [switch]$Erase,
     [switch]$Monitor,
@@ -38,7 +44,26 @@ if ($List) {
     exit 0
 }
 
-. (Join-Path $PSScriptRoot 'activate_idf.ps1')
+$activate = Join-Path $PSScriptRoot 'activate_idf.ps1'
+if (Test-Path $activate) {
+    try { . $activate } catch { Write-Host "activate_idf.ps1 skipped: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+# An empty -Firmware means "the newest merged image in the shared folder"; when
+# only versioned app images are present, the newest app image is used too.
+if (-not $Firmware -and -not $AppOnly) {
+    $candidates = @(Get-ChildItem (Join-Path $ArtifactDir '*_v*_merged.bin') -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending)
+    if ($candidates.Count -gt 0) { $Firmware = $candidates[0].FullName }
+}
+if (-not $Firmware -and $AppOnly) {
+    $candidates = @(Get-ChildItem (Join-Path $ArtifactDir '*_v*_app.bin') -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending)
+    if ($candidates.Count -gt 0) { $Firmware = $candidates[0].FullName }
+}
+if (-not $Firmware) {
+    $Firmware = 'build/merged-binary.bin'
+}
 
 if (-not $Port) {
     $found = Get-SerialPorts
@@ -57,14 +82,21 @@ if (-not $Port) {
     }
 }
 
-if ($AppOnly) {
-    $Firmware = 'build/xiaozhi.bin'
+if ($AppOnly -and (Test-Path 'build/xiaozhi.bin')) {
+    # An explicit versioned -Firmware wins; otherwise the local build is used.
+    if (-not $Firmware -or $Firmware -like 'build/*') {
+        $Firmware = 'build/xiaozhi.bin'
+    }
 }
 
 if (-not (Test-Path $Firmware)) {
     Write-Host "Firmware not found: $Firmware" -ForegroundColor Red
-    Write-Host 'Available images:' -ForegroundColor Yellow
-    Get-ChildItem dist\*.bin -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
+    foreach ($dir in @($ArtifactDir, 'build', 'dist')) {
+        Write-Host "Available images in ${dir}:" -ForegroundColor Yellow
+        Get-ChildItem (Join-Path $dir '*.bin') -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "  $($_.Name)" }
+    }
+    Write-Host 'Build first: .\scripts\publish_study_firmware.ps1 -Only study-tft-18' -ForegroundColor Yellow
     exit 1
 }
 
