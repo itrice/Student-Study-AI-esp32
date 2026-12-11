@@ -7,3 +7,7 @@ __pycache__/
 *.pyc
 # Local-only config contains API keys; the example file is tracked instead.
 xiaozhi-server/data/.config.yaml
+# Wakeup-word reply cache: the server appends an entry (voice, text, timestamp)
+# the first time it synthesises a greeting, so it is per-machine runtime state.
+# core/utils/wakeup_word.py opens it with "a+" and recreates it when missing.
+xiaozhi-server/data/.wakeup_words.yaml
