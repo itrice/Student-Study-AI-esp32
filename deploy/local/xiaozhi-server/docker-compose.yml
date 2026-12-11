@@ -26,6 +26,10 @@ services:
       STUDY_REPEAT_TIMES: "2"
       STUDY_GAP_SECONDS: "2"
       STUDY_IDLE_SECONDS: "180"
+      # get_homework 插件查询学习后端：插件默认地址是 k3s 的 ClusterIP，
+      # 本机必须用 PRD 的局域网地址覆盖，否则插件在 WSL 里连不上。
+      HOMEWORK_API_BASE: http://192.168.1.66:3000
+      HOMEWORK_API_TIMEOUT: "3"
       # 容器内访问外网（EdgeTTS / DeepSeek）经 WSL 网关上的代理
       HTTP_PROXY: http://172.23.240.1:10811
       HTTPS_PROXY: http://172.23.240.1:10811
@@ -38,6 +42,9 @@ services:
       - ./data:/opt/xiaozhi-esp32-server/data
       - ./study_mode.py:/opt/xiaozhi-esp32-server/core/handle/study_mode.py:ro
       - ./receiveAudioHandle.py:/opt/xiaozhi-esp32-server/core/handle/receiveAudioHandle.py:ro
+      # 作业查询插件：与 k3s 部署共用同一份源码，避免两套逻辑漂移。
+      # 放进 functions/ 即可，loadplugins 会导入包内所有模块并注册工具。
+      - ../../k3s/xiaozhi-server/plugins/get_homework.py:/opt/xiaozhi-esp32-server/plugins_func/functions/get_homework.py:ro
       - /home/itrice/projects/SSAA/Student-Study-AI-esp32/deploy/local/models/SenseVoiceSmall/model.pt:/opt/xiaozhi-esp32-server/models/SenseVoiceSmall/model.pt:ro
       - /home/itrice/projects/SSAA/Student-Study-AI-esp32/deploy/local/models/SenseVoiceSmall/am.mvn:/opt/xiaozhi-esp32-server/models/SenseVoiceSmall/am.mvn:ro
       - /home/itrice/projects/SSAA/Student-Study-AI-esp32/deploy/local/models/SenseVoiceSmall/tokens.json:/opt/xiaozhi-esp32-server/models/SenseVoiceSmall/tokens.json:ro

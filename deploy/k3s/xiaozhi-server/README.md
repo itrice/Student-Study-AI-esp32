@@ -25,7 +25,7 @@ python scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 `
 | `pvc.yaml` | 两个 local-path 卷：`xiaozhi-models`（ASR 权重 3Gi）、`xiaozhi-data`（配置/日志/临时音频 2Gi） |
 | `deployment.yaml` | 服务本体；initContainer 负责下载 SenseVoiceSmall，主容器只挂 `model.pt` |
 | `service.yaml` | LoadBalancer，由 k3s servicelb 发布到节点 IP 的 8000/8003 |
-| `plugins/get_homework.py` | 作业查询插件，以 ConfigMap 挂进 `plugins_func/functions/` |
+| `plugins/get_homework.py` | 作业查询插件，以 ConfigMap 挂进 `plugins_func/functions/`；本地 Docker（`deploy/local`）也用 subPath 挂同一份文件 |
 | `config.default.yaml` | 从镜像里取出的官方默认配置（改配置的基线，1176 行） |
 | `probe-dns.yaml` / `debug-pod.yaml` | 排障用临时 Pod，平时可删 |
 

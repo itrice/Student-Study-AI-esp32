@@ -9,10 +9,12 @@
 | 文件 | 作用 |
 |---|---|
 | `docker-compose.yml` | 服务本体：官方镜像 + 本机配置 + 补丁挂载 |
-| `data/.config.yaml` | 覆盖上游默认配置（模型/人设/唤醒词/端口） |
+| `data/.config.yaml` | 覆盖上游默认配置（模型/人设/唤醒词/端口）。`selected_module.Intent` 必须是 `function_call`：`nointent` 时上游不初始化 `func_handler`，设备的 MCP 工具（含 `self.audio_speaker.set_volume`）不会下发给大模型，语音调音量/亮度就会退化成"请按按键" |
 | `study_mode.py` | 学习模式状态机（菜单 / 听写 / 数学），ASR 文本闸门 |
 | `receiveAudioHandle.py` | 上游同名文件的补丁版，在 `startToChat` 里插入闸门 |
+| `../../k3s/xiaozhi-server/plugins/get_homework.py` | 作业查询工具（与 k3s 共用同一份源码，只用 subPath 挂进 `plugins_func/functions/`）：问"今天还有哪些任务"时读学习后端 `/api/home/summary`，用 `Action.RESPONSE` 直接播报数字。`Intent.function_call.functions` 必须列出它，且该列表是**整体替换**上游默认值，所以默认五个插件也要一起写；`docker-compose.yml` 里的 `HOMEWORK_API_BASE` 必须指向 PRD（插件默认值 `10.43.215.87` 只在集群内可达） |
 | `tools/study_gate_sim.py` | 不连设备的闸门回归测试（假 conn + 真后端） |
+| `systemd/mount-extend.sh` + `systemd/mnt-extend.service` | 开机把共享盘挂到 `/mnt/extend`（源码；安装到 `/usr/local/sbin` 与 `/etc/systemd/system`，见「共享盘挂载」） |
 | `models/SenseVoiceSmall/` | FunASR 权重（在 `deploy/local/models/`，3 个文件单独挂载） |
 
 ## 启动 / 重启
@@ -62,6 +64,38 @@ start http://192.168.1.111:8090/
 
 网页服务只读、只列上面目录里的文件，不提供上传/删除/任意路径访问；它是排查用的
 局域网工具，别暴露到公网。
+
+### 共享盘挂载（`/mnt/extend`）
+
+WSL2 不能直接 `mount -t cifs`：那需要账号密码，而机器上没有保存。可行路径是借用
+Windows 已缓存的凭据——先 `net.exe use` 映射盘符，再用 drvfs 挂进 WSL。
+
+这一步已经做成开机自启的服务 `mnt-extend.service`，源码在本目录 `systemd/` 下
+（脚本 `/usr/local/sbin/mount-extend.sh`），并设置为 `Before=docker.service`。安装：
+
+```bash
+sudo install -m 0755 deploy/local/systemd/mount-extend.sh /usr/local/sbin/
+sudo install -m 0644 deploy/local/systemd/mnt-extend.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mnt-extend.service
+```
+
+> 如果 Docker 先启动，它会把不存在的 `/mnt/extend` 当成普通目录创建出来，
+> 容器的 `logs-shared` 就指向这个空目录——共享盘上的日志看起来"停在某一天"，
+> 而容器一直在往本地目录写。改完挂载后必须
+> `docker compose ... up -d --force-recreate` 才能重新绑定（`docker restart` 不会）。
+
+检查与排障：
+
+```bash
+systemctl status mnt-extend.service          # 是否挂上
+journalctl -u mnt-extend.service -b          # 开机时的失败原因
+mountpoint /mnt/extend && ls /mnt/extend/WorkingExtend
+```
+
+Windows 侧 `net use Z: \\192.168.1.66\Extend` 的映射在用户会话内有效；注销/重启后
+由服务重建。共享盘内容（`esp32-bin`、`esp32-logs`、`ProjectDocuments`）只在挂载
+存在时可读写，写不进去时先查这里。
 
 ## 网络：为什么需要 Windows 端口转发
 

@@ -18,7 +18,8 @@ synchronous functions in a worker thread. That is why this function has no
 async config loader.
 
 Environment (optional):
-    HOMEWORK_API_BASE     default http://10.43.215.87
+    HOMEWORK_API_BASE     default http://10.43.215.87 (k3s ClusterIP);
+                          the WSL Docker deployment sets http://192.168.1.66:3000
     HOMEWORK_API_TIMEOUT  default 3 (seconds)
 """
 
@@ -40,9 +41,11 @@ GET_HOMEWORK_FUNCTION_DESC = {
     "function": {
         "name": "get_homework",
         "description": (
-            "查询今天的学习作业：语文（字词听写）、英语（单词听写）、数学（错题练习）。"
-            "当用户问“今天有什么作业”“还有多少要复习”“作业做完没有”时调用。"
-            "返回一句话汇报，包含每科待复习数量和今天已完成数量。"
+            "查询今天的学习任务：语文（字词听写）、英语（单词听写）、数学（错题练习）。"
+            "当用户问“今天有什么作业”“今天还有哪些任务要完成”“今天还要学什么”"
+            "“还有多少要复习”“作业做完没有”时调用。"
+            "返回一句话汇报，包含每科待复习数量和今天已完成数量；"
+            "如果所有科目都没有待办，会回答今天没有要做。"
         ),
         "parameters": {
             "type": "object",
@@ -71,6 +74,7 @@ def fetch_summary(base_url: str, timeout: float = 3.0) -> dict:
 
 def compose_sentence(tasks: dict, only: str = None) -> str:
     parts = []
+    any_due = False
     for key in ("chinese", "english", "math"):
         if only and key != only:
             continue
@@ -83,13 +87,19 @@ def compose_sentence(tasks: dict, only: str = None) -> str:
             if reviewed > 0:
                 parts.append(f"{label}已经完成{reviewed}{unit}")
             continue
+        any_due = True
         if reviewed > 0:
             parts.append(f"{label}还有{due}{unit}要复习，今天已经完成{reviewed}{unit}")
         else:
             parts.append(f"{label}还有{due}{unit}要复习")
 
-    if not parts:
-        return "今天没有要复习的作业了，休息一下吧。"
+    if not any_due:
+        if only:
+            return f"{SUBJECT_LABELS[only]}今天没有要做的任务了。"
+        # 服务端三科都显示完成：明确回答今天没有学习任务。
+        return "今天没有要做的学习任务了，都完成啦，休息一下吧。"
+    if only:
+        return f"{SUBJECT_LABELS[only]}：" + "；".join(parts) + "。"
     return "今天的作业：" + "；".join(parts) + "。"
 
 

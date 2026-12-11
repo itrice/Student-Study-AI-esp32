@@ -14,7 +14,22 @@ selected_module:
   LLM: ChatGLMLLM
   TTS: EdgeTTS
   Memory: nomem
-  Intent: nointent
+  # function_call 才会把设备 MCP 工具（音量、屏幕、学习模式）下发给大模型；
+  # nointent 时 func_handler 根本不初始化，语音说"调音量"模型只能答"用按键"。
+  Intent: function_call
+
+# 覆盖上游的 function_call.functions 列表（列表是整体替换，不是合并），
+# 所以在默认插件之外必须显式加上 get_homework（今天还有哪些任务）。
+Intent:
+  function_call:
+    type: function_call
+    functions:
+      - change_role
+      - web_search
+      - get_weather
+      - get_news_from_newsnow
+      - play_music
+      - get_homework
 
 LLM:
   ChatGLMLLM:
