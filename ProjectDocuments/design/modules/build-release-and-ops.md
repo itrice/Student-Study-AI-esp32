@@ -37,7 +37,8 @@ python3 scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
   - `study-ai-study-tft-18_v0.1.0.202612101515_merged.bin`
 - 没写 `version` 的板沿用仓库默认 `2.6.0`，不影响原有发布脚本。
 
-共享盘发布：`scripts/publish_study_firmware.ps1` 依次构建三块 study 板，
+共享盘发布：`scripts/publish_study_firmware.ps1` 依次构建四块 study 板
+（`study-tft-18`、`study-epaper-75`、`study-epaper-75-simplex`、`reterminal-e1001`），
 把版本化镜像写入 `\\192.168.1.66\Extend\WorkingExtend\esp32-bin` 并刷新
 `SHA256SUMS.txt`。
 

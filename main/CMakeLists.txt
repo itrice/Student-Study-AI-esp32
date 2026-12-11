@@ -138,6 +138,15 @@ elseif(CONFIG_BOARD_TYPE_STUDY_EPAPER_75)
     )
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+elseif(CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX)
+    set(BOARD_DIR "study-ai/study-s3-epaper75-simplex")
+    list(APPEND SOURCES
+        "display/epd_display/epd_display_75.cc"
+        "study/study_client.cc"
+        "study/study_controller.cc"
+    )
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
 elseif(CONFIG_BOARD_TYPE_CHD_ESP32S3_BOX)
     set(BOARD_DIR "chd/chd-esp32s3-box")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)

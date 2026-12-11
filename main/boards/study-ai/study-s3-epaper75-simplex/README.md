@@ -1,0 +1,79 @@
+# Student Study AI — 7.5 寸墨水屏 + 现有 TFT 音频接线（ESP32-S3 N16R8）
+
+在**不重接音频线**的前提下，把 1.8 寸 TFT 换成 7.5 寸墨水屏的变体：学习会话、后端
+客户端、MCP 工具、番茄钟全部与 `study-ai/study-s3-tft18`、`study-ai/study-s3-epaper75`
+共用 `main/study/` 代码，只改显示与引脚。
+
+- 板级标识：`type = study-epaper-75-simplex`，`manufacturer = study-ai`
+- 目标芯片：`esp32s3`，16MB Flash + 8MB OPI PSRAM
+- 构建：`python scripts/build.py study-ai/study-s3-epaper75-simplex --name study-epaper-75-simplex --language zh-CN --wake-word nihaoxiaozhi`
+
+> 为什么不直接复用 `study-epaper-75`：那块板的 BUSY 在 GPIO7，而本接线下 GPIO7 是
+> I2S 功放的 DIN。引脚不同就是不同硬件，必须用新的板身份，否则 OTA 可能把另一套
+> 接线的固件推过来。
+
+## 音频：保持现有接法，不用动线
+
+| 外设 | 外设引脚 | ESP32-S3 | 说明 |
+|---|---|---|---|
+| INMP441 | WS | GPIO4 | 独立 I2S 总线（simplex） |
+| INMP441 | SCK | GPIO5 | |
+| INMP441 | SD | GPIO6 | 麦克风数据输入 |
+| INMP441 | L/R | GND | 选择左声道 |
+| MAX98357A | BCLK | GPIO15 | 独立 I2S 总线 |
+| MAX98357A | LRC | GPIO16 | |
+| MAX98357A | DIN | GPIO7 | 功放数据输出 |
+| MAX98357A | SD | 悬空 | 留空即常开 |
+
+与 TFT 版完全一致，`NoAudioCodecSimplex` 两路 I2S。
+
+## 墨水屏：8 pin（3V3 / GND / SDI / SCK / CS / D/C / RES / BUSY）
+
+| 面板 | ESP32-S3 | 说明 |
+|---|---|---|
+| 3V3 | 3V3 | 面板 3.3V |
+| GND | GND | |
+| SDI | GPIO11 | SPI MOSI，单向写 |
+| SCK | GPIO12 | SPI2 时钟 |
+| CS | GPIO10 | 片选 |
+| D/C | GPIO9 | 命令/数据 |
+| RES | GPIO8 | 复位，低有效 |
+| BUSY | **GPIO14** | 刷新期间为**低电平** |
+
+**和 `study-s3-epaper75` 唯一的引脚差异是 BUSY：GPIO7 → GPIO14。** 其余六根线与那块
+板一致。GPIO14 在这套面包板上是空着的（GPIO26–37 属于 Flash/PSRAM，GPIO19/20 是 USB，
+GPIO43/44 是串口）。
+
+> BUSY 极性按 7.5 寸 UC8179 官方时序：忙时输出低。若你的批次相反，第一次刷新会卡到
+> 20 秒超时并打印 `BUSY stayed asserted`，把 `config.h` 里的 `EPD_BUSY_ACTIVE_LOW`
+> 改成 `0`。
+
+## 按键
+
+| 功能 | GPIO | 说明 |
+|---|---|---|
+| BOOT（板载） | GPIO0 | 启动阶段进入配网；运行中切换对话；学习模式中上报「下一个」 |
+
+只有 BOOT 一个键（GPIO4/5/6 是麦克风）。翻页、答案切换、番茄钟都走语音（MCP 工具）。
+
+## 屏幕内容
+
+与墨水屏版一致：整页由学习后端渲染成 800×480 1bpp 位图（48000 字节），设备只下载、
+叠加状态条（番茄钟倒计时 + 电量）并推屏。
+
+- 状态条占 `x 620..792, y 440..476`，后端渲染时必须留白。
+- 整屏全刷约 3 秒；`EPD_ENABLE_PARTIAL_REFRESH` 默认关闭，验证后再打开局部刷新。
+
+## 冒烟测试顺序
+
+1. 只接屏幕，上电应整屏刷白（说明 SPI、复位、BUSY 都对）。
+2. 串口出现 `E-paper ready: 800x480, 48000 bytes per frame` 与 `board initialized`。
+3. 配网、连服务端，按键能触发对话。
+4. 说「开始语文听写」验证整页显示与翻页。
+5. 最后再打开局刷开关，看状态条有没有反色或残影。
+
+## 已知限制
+
+- 整屏全刷 3 秒左右，期间面板闪烁。
+- 局刷默认关闭，需要在真机上验证极性。
+- 设备不排中文，题目/生字/单词全部由后端渲染成位图。

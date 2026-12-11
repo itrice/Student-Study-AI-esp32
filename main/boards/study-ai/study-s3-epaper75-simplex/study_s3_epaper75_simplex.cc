@@ -1,0 +1,86 @@
+#include "wifi_board.h"
+
+#include "application.h"
+#include "button.h"
+#include "codecs/no_audio_codec.h"
+#include "config.h"
+#include "display/epd_display/epd_display_75.h"
+#include "study/study_controller.h"
+
+#include <driver/gpio.h>
+#include <esp_log.h>
+
+#define TAG "StudyEpaper75Simplex"
+
+/**
+ * 学生学习助手: ESP32-S3 + 7.5 inch UC8179 e-paper on the existing TFT
+ * breadboard's audio wiring.
+ *
+ * This is the same panel and the same study session as
+ * study-ai/study-s3-epaper75, with two differences:
+ *
+ *   - Audio stays on the two-bus simplex wiring the 1.8" TFT build already
+ *     uses (microphone GPIO4/5/6, amplifier GPIO7/15/16), so the board only
+ *     needs the eight display wires added, not a rewire of the audio side.
+ *   - Because GPIO7 is the amplifier's data line on this wiring, the panel's
+ *     BUSY line moves to GPIO14. That is the one pin that differs from
+ *     study-s3-epaper75; everything else is the same.
+ *
+ * It is a separate board identity on purpose: OTA and the backend report
+ * `board.type`, and reusing `study-epaper-75` would let a firmware built for
+ * the other wiring land on this board.
+ */
+class StudyEpaper75SimplexBoard : public WifiBoard {
+private:
+    Button boot_button_;
+    Epaper75Display display_;
+
+    void InitializeDisplay() {
+        display_.Initialize();
+        display_.SetPartialRefreshEnabled(EPD_ENABLE_PARTIAL_REFRESH != 0);
+        display_.SetStatus("starting");
+    }
+
+    void InitializeButtons() {
+        boot_button_.OnClick([this]() {
+            // In a server-owned study session the key is the hands-free fallback
+            // for "下一个": report it as a spoken command instead of opening chat.
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                StudyController::GetInstance().ReportStudyKey("下一个");
+                return;
+            }
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
+            }
+            app.ToggleChatState();
+        });
+    }
+
+public:
+    StudyEpaper75SimplexBoard()
+        : boot_button_(BOOT_BUTTON_GPIO),
+          display_(Epaper75Display::Pins{EPD_SPI_HOST, EPD_SPI_SCK_PIN, EPD_SPI_MOSI_PIN,
+                                         EPD_SPI_CS_PIN, EPD_DC_PIN, EPD_RST_PIN, EPD_BUSY_PIN,
+                                         EPD_BUSY_ACTIVE_LOW != 0}) {
+        InitializeDisplay();
+        InitializeButtons();
+
+        StudyController::GetInstance().Initialize(&display_);
+        StudyController::GetInstance().RegisterMcpTools();
+        ESP_LOGI(TAG, "board initialized");
+    }
+
+    virtual AudioCodec* GetAudioCodec() override {
+        static NoAudioCodecSimplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+                                               AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK,
+                                               AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK,
+                                               AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+        return &audio_codec;
+    }
+
+    virtual Display* GetDisplay() override { return &display_; }
+};
+
+DECLARE_BOARD(StudyEpaper75SimplexBoard);

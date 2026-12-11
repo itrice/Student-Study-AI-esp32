@@ -27,6 +27,7 @@ if (Test-Path $activate) {
 $boards = @(
     @{ Dir = 'study-ai/study-s3-tft18';     Name = 'study-tft-18' },
     @{ Dir = 'study-ai/study-s3-epaper75';  Name = 'study-epaper-75' },
+    @{ Dir = 'study-ai/study-s3-epaper75-simplex'; Name = 'study-epaper-75-simplex' },
     @{ Dir = 'study-ai/reterminal-e1001';   Name = 'reterminal-e1001' }
 )
 if ($Only.Count -gt 0) {
