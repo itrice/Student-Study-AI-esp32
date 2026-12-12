@@ -3,7 +3,7 @@
 > 对应代码：`main/study/study_client.*`、
 > `deploy/local/xiaozhi-server/study_mode.py` 的拉取函数、
 > `deploy/k3s/xiaozhi-server/plugins/get_homework.py`。
-> 实测基线：2026-12-07 至 2026-12-11，学习后端 `http://192.168.1.66:3000`。
+> 实测基线：2026-12-07 至 2026-12-12，学习后端 `http://192.168.1.66:3000`。
 
 ## 1. 角色
 
@@ -85,12 +85,24 @@ xiaozhi-server get_homework ─▶ 学习后端 /api/home/summary
 
 - 路径：`/api/eink/audio?subject=&id=`；
 - 格式要求：**OGG 容器、Opus 编码、单声道、24 kHz**——设备与服务端
-  `pydub` 都按此处理；
+  `pydub` 都按此处理；后端实际文件是 48 kHz，服务端经
+  `audio_to_opus_data_stream(..., sample_rate=conn.sample_rate)` 重采样后才下发；
+- 覆盖：2026-12-12 后端补齐后，英语到期队列 25/25、新词队列 27/27 都有音频
+  （`/vocab-audio/manifest.json` 英语词条 197 → 3197），语文 25/25、17/17；
 - 缺失（404/超时）时当前实现是记日志并跳过播放，不阻断整个会话；
 - 设备直接播放 URL 的通路是 `NotifyPlayer`（旧设备端听写），服务端模式下由服务端
   下载后推进 TTS 队列，设备不直接拉音频。
 
-### 4.3 未采用的旧方案
+### 4.3 题面覆盖（已知缺口）
+
+题面 URL 来自 `/api/eink/bundle` 的 chinese/english 列表，而那份列表**只含今日到期
+词**；服务端队列还会补新词。到期数少于每日上限时，补进来的新词没有题面：
+英语 `/api/eink/vocab/page` 返回 400 `EINK_VOCAB_INDEX_OUT_OF_RANGE`，语文返回
+“今天没有到期字词”占位帧。`_push_word_page()` 在这种情况下不推页，只保留状态条。
+2026-12-12 当天到期数恰好够，未触发；修法（后端扩展 page 覆盖整条听写队列，或
+服务端只按 bundle 里的词做听写）见问题记录。
+
+### 4.4 未采用的旧方案
 
 `docs/dictation-voice-design_zh.md` 讨论过设备直接播 MP3 或按 manifest 拼音频。
 最终结论是后端输出 OGG/Opus、服务端做会话，设备零解码工作；manifest 方案保留为

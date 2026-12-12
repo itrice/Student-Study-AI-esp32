@@ -5,6 +5,11 @@
 handle_study_command），命中学习命令时模型根本不运行；学习期间其余输入
 一律拦截并限流提醒，不进 LLM。
 
+听写与数学都会把题面推到设备：数学读 /api/eink/bundle 的 math 列表，
+听写读同一份 bundle 的 chinese/english 列表（每题带 questionUrl/answerUrl）。
+页面地址来自 bundle 而不是自己拼 index，因为 bundle 的索引属于后端自己的
+听写队列；后端尚无该词音频时仍然推页，孩子至少能看到题面。
+
 三个状态：
     chat      普通聊天
     menu      "开始学习"后询问科目，等待孩子回答
@@ -12,8 +17,8 @@ handle_study_command），命中学习命令时模型根本不运行；学习期
     math      数学作业（通过设备 MCP 工具推题/翻页）
 
 可调项（环境变量）：
-    STUDY_API_BASE       学习后端地址，默认 http://192.168.1.66:3000（可用 Service 地址覆盖）
-    STUDY_REPEAT_TIMES   每个词朗读遍数，默认 3
+    STUDY_API_BASE       学习后端地址，默认 http://192.168.1.66:3000
+    STUDY_REPEAT_TIMES   每个词朗读遍数，默认 2
     STUDY_GAP_SECONDS    遍间隔秒数，默认 2
     STUDY_IDLE_SECONDS   多久没有命令自动结束，默认 180
     STUDY_MAX_ITEMS      每轮最多词数，默认 25（后端 dailyLimit）
@@ -35,7 +40,7 @@ from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
 TAG = "study_mode"
 
 STUDY_API_BASE = os.environ.get("STUDY_API_BASE", "http://192.168.1.66:3000").rstrip("/")
-REPEAT_TIMES = max(1, int(os.environ.get("STUDY_REPEAT_TIMES", "3")))
+REPEAT_TIMES = max(1, int(os.environ.get("STUDY_REPEAT_TIMES", "2")))
 GAP_SECONDS = max(0.0, float(os.environ.get("STUDY_GAP_SECONDS", "2")))
 IDLE_SECONDS = max(30, int(os.environ.get("STUDY_IDLE_SECONDS", "180")))
 MAX_ITEMS = max(1, int(os.environ.get("STUDY_MAX_ITEMS", "25")))
@@ -278,6 +283,65 @@ async def _fetch_math_queue():
     return []
 
 
+# 题面地址缓存：科目 -> [{question, answer}, ...]，与后端的听写队列同序。
+# 听写开始前取一次即可；30 秒内重复开始不重复请求。
+_PAGES_CACHE_TTL = 30.0
+_pages_cache = {"at": 0.0, "pages": {}}
+
+
+async def _fetch_dictation_pages():
+    """从 /api/eink/bundle 取每科每题的题面/答案地址。
+
+    页面索引属于后端自己的听写队列（今日到期优先）；我们另拼的队列是
+    review/today + scope=new，两者在有新词时长度不同，所以直接用 bundle
+    排好的 URL，避免索引错位。拿不到时返回空表：听写照常，只是不推页。
+    """
+    now = time.time()
+    if now - _pages_cache["at"] < _PAGES_CACHE_TTL:
+        return _pages_cache["pages"]
+
+    def load():
+        raw = _http_get(f"{STUDY_API_BASE}/api/eink/bundle")
+        return json.loads(raw.decode("utf-8"))
+
+    pages = {}
+    try:
+        bundle = await asyncio.to_thread(load)
+        for playlist in bundle.get("playlist", []):
+            subject = playlist.get("subject")
+            if subject not in ("chinese", "english"):
+                continue
+            pages[subject] = [
+                {
+                    "question": item.get("questionUrl", ""),
+                    "answer": item.get("answerUrl", ""),
+                }
+                for item in playlist.get("items", [])
+            ]
+    except Exception as exc:  # noqa: BLE001 - 页面是增强，失败不阻断听写
+        _pages_cache["at"] = 0.0
+        _pages_cache["pages"] = {}
+        return {}
+    _pages_cache["at"] = now
+    _pages_cache["pages"] = pages
+    return pages
+
+
+def _push_word_page(conn, index=None):
+    """把当前词的题面推到屏上；没有对应页面时返回 False（只保留状态条）。"""
+    pages = getattr(conn, "study_pages", None) or []
+    if index is None:
+        index = getattr(conn, "study_index", 0)
+    if index >= len(pages):
+        return False
+    url = pages[index].get("question") or ""
+    if not url:
+        return False
+    _fire_device_tool(conn, "self.study.show_page", {"url": url})
+    conn.study_pushed_index = index
+    return True
+
+
 async def _download_word(subject, item_id):
     url = f"{STUDY_API_BASE}/api/eink/audio?subject={subject}&id={item_id}"
     raw = await asyncio.to_thread(_http_get, url)
@@ -305,6 +369,9 @@ def _reset_state(conn, keep_menu=False):
         conn.study_items = []
         conn.study_index = 0
         conn.study_showing_answer = False
+        conn.study_pages = []
+        conn.study_pushed_index = None
+        conn.study_audio_warned = False
     conn.study_last_active = time.time()
 
 
@@ -312,17 +379,29 @@ def _reset_state(conn, keep_menu=False):
 # 播放
 # --------------------------------------------------------------------------
 async def _play_word(conn, token):
-    """按 REPEAT_TIMES 遍朗读当前词；播放完让设备回到 listen。"""
+    """先推当前词的题面，再按 REPEAT_TIMES 遍朗读；播放完让设备回到 listen。
+
+    推页放在取音频之前：后端缺音频时（例如某本词书还没生成 OGG），
+    至少屏幕上还能看到这一题，而不是整段听写毫无反应。
+    """
     items = getattr(conn, "study_items", [])
     index = getattr(conn, "study_index", 0)
     if not items or index >= len(items):
         return
 
+    if getattr(conn, "study_pushed_index", None) != index:
+        _push_word_page(conn, index)
+
     item = items[index]
     try:
         path = await _download_word(conn.study_subject, item["itemId"])
     except Exception as exc:  # noqa: BLE001
-        conn.logger.bind(tag=TAG).warning(f"学习模式：取音频失败 {exc}")
+        conn.logger.bind(tag=TAG).warning(f"学习模式：取音频失败 {exc}（{item.get('prompt', '')}）")
+        # 后端还没有这个词的音频时整轮都会失败；只提醒一次，别每词都打断。
+        if not getattr(conn, "study_audio_warned", False):
+            conn.study_audio_warned = True
+            await _begin_speech(conn)
+            await _speak_text(conn, "这个词暂时没有读音，请先看屏幕上的题面")
         return
 
     duration = _duration_seconds(path)
@@ -398,10 +477,16 @@ async def _start_dictation(conn, subject, speak_intro=True):
     conn.study_items = items
     conn.study_index = 0
     conn.study_last_active = time.time()
+    conn.study_audio_warned = False
+    # 题面 URL 由后端 bundle 提供；拿不到就退化成只播声音、不推页。
+    all_pages = await _fetch_dictation_pages()
+    conn.study_pages = all_pages.get(subject, [])
+    conn.study_pushed_index = None
     _fire_device_tool(conn, "self.study.set_mode", {"active": True})
 
     conn.logger.bind(tag=TAG).info(
-        f"学习模式：开始 {subject} 听写，共 {len(items)} 个词，每词 {REPEAT_TIMES} 遍"
+        f"学习模式：开始 {subject} 听写，共 {len(items)} 个词，每词 {REPEAT_TIMES} 遍，"
+        f"可推页 {len(conn.study_pages)} 个"
     )
     if speak_intro:
         await _speak_text(conn, f"开始{'语文' if subject == 'chinese' else '英语'}听写，共 {len(items)} 个词")

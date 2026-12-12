@@ -116,7 +116,9 @@ kubectl rollout restart deployment/xiaozhi-server -n xiaozhi
   状态，会把音频丢掉。
 
 默认 `STUDY_API_BASE` 是节点 IP `http://192.168.1.66:3000`（集群 Pod 能直接到达），
-`STUDY_REPEAT_TIMES` 默认 3。部署后可用假设备脚本验证：
+`STUDY_REPEAT_TIMES` 默认 2（2026-12-12 起 `patches/study_mode.py` 与
+`deploy/local/xiaozhi-server/study_mode.py` 内容相同，改一份要同步另一份）。
+部署后可用假设备脚本验证：
 
 ```powershell
 python deploy\local\xiaozhi-server\tools\fake_device_test.py ws://192.168.1.66:8000/xiaozhi/v1/

@@ -11,7 +11,7 @@
 | 听写队列（新词） | `GET /api/vocab/dictation?subject=chinese&scope=new` | **items 为空**（今天没有新词） |
 | 听写队列（复习） | `GET /api/vocab/dictation?subject=...&scope=review&status=active` | 语文 34 条、英语 26 条，字段见下 |
 | 提交结果 | `POST /api/vocab/reviews` | `{"reviews":[{"itemId":123,"result":"correct"}]}` |
-| 音频清单 | `GET /vocab-audio/manifest.json` | `{"version":1,"zh":{汉字:hash},"en":{单词:hash}}`，**zh 395 / en 197** |
+| 音频清单 | `GET /vocab-audio/manifest.json` | `{"version":1,"zh":{汉字:hash},"en":{单词:hash}}`，更新前 zh 395 / en 197；2026-12-12 后端补齐后 en 3197 |
 | 音频文件 | `GET /vocab-audio/{zh,en}/{hash}.mp3` | MP3，需 GET（HEAD 返回 405） |
 
 听写条目结构（两科共用）：
@@ -84,7 +84,11 @@
 | `dictation_finish()` | 结束并 POST 结果，播报统计 |
 | `dictation_status()` | 当前进度（"第 3/25 个"） |
 
-## 7. 判分：三种可选（**待定**）
+## 7. 判分：三种可选（**2026-12-12 定：家长网页勾选，设备不做**）
+
+当前不实现自动判分：家长在学习后端的网页上勾选结果，设备与服务端不接
+`POST /api/vocab/reviews`。下表保留为首版方案时的取舍记录，后续若要做口述判分
+再从这里接。
 
 | 方式 | 语文 | 英语 | 自动化 | 体验 |
 |---|---|---|---|---|

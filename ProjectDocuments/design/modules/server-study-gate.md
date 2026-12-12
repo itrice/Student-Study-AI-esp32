@@ -130,14 +130,14 @@ LAST(ACTION)   → sendAudioMessage 会发 tts/stop，设备回到聆听
 | 变量 | 本地 Docker | k3s 补丁默认 | 作用 |
 |---|---|---|---|
 | `STUDY_API_BASE` | `http://192.168.1.66:3000` | `http://192.168.1.66:3000` | 学习后端 |
-| `STUDY_REPEAT_TIMES` | `2`（compose 覆盖） | **3**（补丁默认） | 每词朗读遍数 |
+| `STUDY_REPEAT_TIMES` | `2`（compose 覆盖） | `2`（补丁默认，2026-12-12 起与本地一致） | 每词朗读遍数 |
 | `STUDY_GAP_SECONDS` | `2` | `2` | 两遍之间的静音间隔 |
 | `STUDY_IDLE_SECONDS` | `180` | `180` | 无命令自动结束 |
 | `STUDY_MAX_ITEMS` | `25` | `25` | 每轮词数上限 |
 | `STUDY_MCP_TIMEOUT` | `8` | `8` | 调用设备工具的超时 |
 | `MENU_TIMEOUT_SECONDS` | `30`（常量） | `30` | 菜单等待科目 |
 
-> 两份文件只有 `REPEAT_TIMES` 默认值不同；部署时以环境变量为准，改文件后要
+> 两份文件现已同步（内容一致）；部署时仍以环境变量为准，改文件后要
 > 同步部署（本机重启容器 / k3s 更新 ConfigMap 并滚动重启）。
 
 ## 8. 部署与验证
