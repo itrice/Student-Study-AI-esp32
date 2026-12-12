@@ -13,6 +13,11 @@
 #
 # Merged images (bootloader + partition table + app + assets) are written at
 # offset 0x0; app images at 0x20000 and keep NVS (Wi-Fi credentials).
+# The candidate list spans every board, so ALWAYS read the board/version the
+# script prints before answering the confirmation prompt (or pass -Firmware).
+#
+# E1001 has a 32MB flash and a different partition table (app at 0x200000), so
+# -AppOnly is refused for it; flash its merged image instead.
 
 param(
     [string]$Port,
@@ -22,6 +27,9 @@ param(
     [switch]$Erase,
     [switch]$Monitor,
     [switch]$List,
+    # Skip the "is this the right board?" prompt for unattended flashing. The
+    # image identity is still printed.
+    [switch]$Yes,
     # Flash only build/xiaozhi.bin at the app offset. Keeps NVS (Wi-Fi
     # credentials, settings) untouched, which a merged image can damage because
     # it writes across the whole flash range.
@@ -32,6 +40,25 @@ $ErrorActionPreference = 'Continue'
 
 function Get-SerialPorts {
     @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
+}
+
+# Version stamped into the app descriptor (build.py adds yyyymmddHHMM). The
+# descriptor sits 0x20 into the app image: 0x30 for a bare app, 0x20030 inside a
+# merged image (app at 0x20000 on the 16m table). Returns $null when the file is
+# not one of ours.
+function Get-ImageVersion([string]$path) {
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        foreach ($off in @(0x30, 0x20030)) {
+            if ($bytes.Length -lt ($off + 32)) { continue }
+            $text = [System.Text.Encoding]::ASCII.GetString($bytes, $off, 32)
+            $text = $text.Split([char]0)[0]
+            if ($text -match '^\d+\.\d+\.\d+') { return $text }
+        }
+    } catch {
+        return $null
+    }
+    return $null
 }
 
 if ($List) {
@@ -101,6 +128,34 @@ if (-not (Test-Path $Firmware)) {
 }
 
 $size = [math]::Round((Get-Item $Firmware).Length / 1MB, 2)
+# (Resolve-Path).Path comes back provider-qualified ("Microsoft.PowerShell.Core\
+# FileSystem::\\host\share\..."), which .NET File.ReadAllBytes cannot open.
+$imagePath = (Get-Item $Firmware).FullName
+$imageVersion = Get-ImageVersion $imagePath
+$imageBoard = [System.IO.Path]::GetFileName($Firmware) -replace '^study-ai-', '' -replace '_v.*$', ''
+if ($imageBoard -eq [System.IO.Path]::GetFileName($Firmware)) { $imageBoard = '' }
+
+Write-Host ""
+Write-Host "Image:  $Firmware" -ForegroundColor Cyan
+if ($imageBoard) { Write-Host "Board:  $imageBoard" -ForegroundColor Cyan }
+if ($imageVersion) { Write-Host "Version: $imageVersion (from the app descriptor)" -ForegroundColor Cyan }
+
+# -AppOnly writes ota_0 of the 16m table. E1001's ota_0 is at 0x200000, so
+# 0x20000 there would land in nvsfactory/nvs and wipe Wi-Fi plus settings.
+if ($AppOnly -and $imageBoard -eq 'reterminal-e1001') {
+    Write-Host 'E1001 uses a 32MB flash and ota_0 at 0x200000; -AppOnly (0x20000) would wipe NVS.' -ForegroundColor Red
+    Write-Host 'Flash the merged image instead: .\scripts\flash_study_firmware.ps1 -Port ' -NoNewline -ForegroundColor Yellow
+    Write-Host "$Port -Firmware <merged image>" -ForegroundColor Yellow
+    exit 1
+}
+
+if (-not $Yes) {
+    $answer = Read-Host "Flash this image to $Port? [y/N]"
+    if ($answer -notmatch '^(y|yes)$') {
+        Write-Host 'Aborted.' -ForegroundColor Yellow
+        exit 1
+    }
+}
 
 if ($AppOnly) {
     # 0x20000 is ota_0 in partitions/v2/16m.csv; writing it leaves nvs (0x9000)

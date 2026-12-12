@@ -7,6 +7,12 @@
 #
 #   .\scripts\preflight_study.ps1
 #   .\scripts\preflight_study.ps1 -Port COM7 -SkipTests
+#
+# The audio check only demands what the device requires: an Ogg Opus container
+# with one channel. The OpusHead input rate may be 8/12/16/24/48 kHz because
+# main/audio/demuxer/ogg_demuxer.cc accepts all of them and AudioService
+# resamples to the codec output rate (English words ship at 16 kHz, Chinese at
+# 24 kHz today).
 
 param(
     [string]$Port = 'COM7',
@@ -54,14 +60,29 @@ if zh:
     iid = zh[0]["itemId"]
     body, err = get("/api/eink/audio?subject=chinese&id=%d" % iid)
     if err:
-        print("audio id=%d\t%s" % (iid, err))
+        print("audio zh id=%d\t%s" % (iid, err))
     else:
         i = body.find(b"OpusHead")
         ch = body[i+9] if i >= 0 else None
         rate = struct.unpack_from("<I", body, i+12)[0] if i >= 0 else None
         good = body[:4] == b"OggS" and ch == 1 and rate == 24000
-        print("audio id=%d\t%dB ogg=%s ch=%s rate=%s %s" % (iid, len(body), body[:4] == b"OggS", ch, rate, "" if good else "<-- BAD FORMAT"))
+        print("audio zh id=%d\t%dB ogg=%s ch=%s rate=%s %s" % (iid, len(body), body[:4] == b"OggS", ch, rate, "" if good else "<-- BAD FORMAT"))
     print("first word\t%s" % json.dumps({"itemId": zh[0]["itemId"], "prompt": zh[0]["prompt"], "answer": zh[0]["answer"]}, ensure_ascii=True))
+if en:
+    # English word audio comes back at OpusHead input rate 16000 (Chinese is
+    # 24000). The device's Ogg demuxer accepts 8/12/16/24/48 kHz and resamples
+    # to the codec output rate, so any of those is fine here; only the container
+    # and channel count are hard requirements.
+    iid = en[0]["itemId"]
+    body, err = get("/api/eink/audio?subject=english&id=%d" % iid)
+    if err:
+        print("audio en id=%d\t%s" % (iid, err))
+    else:
+        i = body.find(b"OpusHead")
+        ch = body[i+9] if i >= 0 else None
+        rate = struct.unpack_from("<I", body, i+12)[0] if i >= 0 else None
+        good = body[:4] == b"OggS" and ch == 1 and rate in (8000, 12000, 16000, 24000, 48000)
+        print("audio en id=%d\t%dB ogg=%s ch=%s rate=%s %s" % (iid, len(body), body[:4] == b"OggS", ch, rate, "" if good else "<-- BAD FORMAT"))
 '@
 $probeFile = Join-Path $env:TEMP "preflight_probe.py"
 Set-Content -Path $probeFile -Value $probe -Encoding UTF8
