@@ -27,6 +27,7 @@ constexpr int kPomodoroStepSecondsFull = 300;
 constexpr int kRetryDelayUs = 30LL * 1000 * 1000;
 // One dictation round takes the backend's daily limit.
 constexpr int kDictationMaxItems = 25;
+constexpr char kHomePageUrl[] = "/api/eink/dashboard";
 
 }  // namespace
 
@@ -239,6 +240,8 @@ void StudyController::NextDictation() { Enqueue(Command::kDictationNext); }
 void StudyController::RepeatDictation() { Enqueue(Command::kDictationRepeat); }
 
 void StudyController::StopDictation() { Enqueue(Command::kDictationStop); }
+
+void StudyController::ShowHome() { EnqueueText(Command::kStudyShowPage, kHomePageUrl); }
 
 void StudyController::ShowPageFromServer(const std::string& url) {
     EnqueueText(Command::kStudyShowPage, url);

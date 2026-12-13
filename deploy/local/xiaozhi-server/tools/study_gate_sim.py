@@ -153,7 +153,20 @@ async def main():
     assert not await study_mode.handle_study_command(conn, "你好呀")
     print("chat passthrough ok")
 
-    # 8. 数学入口
+    # 8. 首页是全局命令，会退出当前会话并推送 dashboard
+    assert await study_mode.handle_study_command(conn, "开始数学作业")
+    assert conn.study_state == "math", conn.study_state
+    calls.clear()
+    assert await study_mode.handle_study_command(conn, "显示首页")
+    assert conn.study_state == "chat"
+    await asyncio.sleep(0.05)
+    assert (
+        "self.study.show_page",
+        {"url": "/api/eink/dashboard"},
+    ) in calls
+    print("home command ok")
+
+    # 9. 数学入口
     assert await study_mode.handle_study_command(conn, "开始数学作业")
     assert conn.study_state == "math", conn.study_state
     print("math start ok, items:", len(conn.study_items))
