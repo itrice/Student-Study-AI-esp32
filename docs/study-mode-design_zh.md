@@ -1,9 +1,18 @@
 # 学习模式设计
 
-> 状态：**第一层（设备端工具硬拦截）已实现并烧录**；其余（白名单语音命令、
-> 3 遍播放、禁用唤醒词、超时退出）待实施。方案的两个选项见 §9。
-> 相关文档：`study-plan-confirmation_zh.md`（整体方案）、`dictation-voice-design_zh.md`
-> （听写接口与音频）、`esp32-services_zh.md`（设备连接的服务）、
+> 状态：**已被服务端闸门取代**。设备端方案只保留了页面/状态条执行能力，
+> 判断逻辑全部在 `deploy/local/xiaozhi-server/study_mode.py`（见
+> `ProjectDocuments/design/modules/server-study-gate.md`）。
+> 本文保留为第一版方案记录，其中"设备端匹配白名单""设备端禁用唤醒词"未实施。
+> 与现状的差异（以 `study_mode.py` 为准）：
+>
+> - 每词朗读 **2 遍**（`STUDY_REPEAT_TIMES`，可配置），不是本文写的 3 遍；
+> - 学习期间唤醒词**仍然有效**，没有 `EnableWakeWordDetection(false)`；
+> - 白名单匹配在服务端做，命中命令时大模型根本不运行；
+> - 未命中时按 15 秒限流播"现在是学习时间，请专心听写"，不是静默忽略。
+>
+> 相关文档：`dictation-voice-design_zh.md`（听写接口与音频）、
+> `esp32-services_zh.md`（设备连接的服务）、
 > `study-device-stability_zh.md`（内存与崩溃排查）。
 
 ## 1. 要解决的问题

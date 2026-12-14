@@ -100,16 +100,27 @@ Windows 侧 `net use Z: \\192.168.1.66\Extend` 的映射在用户会话内有效
 ## 网络：为什么需要 Windows 端口转发
 
 WSL2 是 NAT 模式，局域网里的 ESP32 不能直接访问 WSL 的 `172.23.x.x`。
-所以本机（`192.168.1.111`）跑一个 TCP 转发，把 `8000/8003` 转到 WSL：
+所以本机（`192.168.1.111`）跑 TCP 转发，把 `8000/8003` 转到 WSL。
 
-```powershell
-# C:\Users\itrice\projects-ssaa\TcpRelay.cs 编译出的 TcpRelay.exe
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8000 172.23.244.172 8000
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8003 172.23.244.172 8003
-```
+转发由 Windows 计划任务 **`Xiaozhi Relay`**（At logon，当前用户，无需管理员）
+自动维护，脚本在 `C:\Scripts\`：
 
-> WSL 的 IP 在每次重启后会变（`ip -4 addr show eth0`），变了就要重开转发。
+| 文件 | 作用 |
+|---|---|
+| `Start-XiaozhiRelay.ps1` | 查当前 WSL IP → 停掉指向旧 IP 的 relay → 按新 IP 启动缺失的端口；幂等 |
+| `Register-XiaozhiRelayTask.ps1` | 注册/更新计划任务 |
+| `Start-XiaozhiRelay.cmd` | 手动双击启动 |
+
+日志：`C:\Scripts\xiaozhi-relay.log`。转发本体是
+`C:\Users\itrice\projects-ssaa\TcpRelay.exe`（源码同目录 `TcpRelay.cs`）。
+
+> WSL 的 IP 在每次重启后会变（`ip -4 addr show eth0`），所以**不要**手动写死
+> `TcpRelay.exe <port> <ip> <port>`；直接跑一次 `Start-XiaozhiRelay.cmd`，
+> 脚本会自己取 IP 并替换旧进程。任务只在**用户登录后**触发。
 > 不用 `netsh portproxy` 是因为它需要管理员权限，而这个普通权限的转发够用。
+>
+> 这两个脚本必须保持**纯 ASCII**：Windows PowerShell 5.1 把无 BOM 的 `.ps1`
+> 按 ANSI 解码，中文注释会把字符串引号"吃坏"，报 `string is missing the terminator`。
 
 OTA 响应里的 WebSocket 地址来自 `data/.config.yaml` 的 `server.websocket`，
 已写成 `ws://192.168.1.111:8000/xiaozhi/v1/`。
