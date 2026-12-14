@@ -45,6 +45,10 @@ public:
         gpio_num_t busy;
         // The 7.5 inch UC8179 panel drives BUSY low while it is refreshing.
         bool busy_active_low = true;
+        // The generic Good Display 7.5" panel needs the waveform tables loaded
+        // explicitly after reset. Seeed's reTerminal panel uses its internal
+        // OTP waveform and keeps this false.
+        bool use_good_display_lut = false;
     };
 
     explicit Epaper75Display(const Pins& pins);
@@ -86,6 +90,8 @@ private:
     void InitSpi();
     void HardReset();
     void PanelInit();
+    void InitGoodDisplayPanel();
+    void LoadGoodDisplayLut();
 
     void SendCommand(uint8_t command);
     void SendData(uint8_t data);

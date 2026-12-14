@@ -622,7 +622,10 @@ void StudyController::Handle(CommandMessage& message) {
             server_page_url_ = url;
             server_page_etag_ = response_etag;
             if (sink_ != nullptr) {
-                sink_->ShowPage(frame_);
+                if (!sink_->ShowPage(frame_)) {
+                    ESP_LOGE(TAG, "server page %s could not be queued for display", url.c_str());
+                    break;
+                }
             }
             ESP_LOGI(TAG, "server page shown: %s", url.c_str());
             break;
