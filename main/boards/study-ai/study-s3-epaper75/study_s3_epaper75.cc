@@ -24,6 +24,7 @@ private:
     Button next_button_;
     Button action_button_;
     Epaper75Display display_;
+    bool startup_home_pending_ = true;
 
     void InitializeDisplay() {
         display_.Initialize();
@@ -87,7 +88,7 @@ public:
           action_button_(BUTTON_ACTION_GPIO),
           display_(Epaper75Display::Pins{EPD_SPI_HOST, EPD_SPI_SCK_PIN, EPD_SPI_MOSI_PIN,
                                          EPD_SPI_CS_PIN, EPD_DC_PIN, EPD_RST_PIN, EPD_BUSY_PIN,
-                                         EPD_BUSY_ACTIVE_LOW != 0}) {
+                                         EPD_BUSY_ACTIVE_LOW != 0, true}) {
         InitializeDisplay();
         InitializeButtons();
         StudyController::GetInstance().Initialize(&display_);
@@ -96,13 +97,21 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecDuplex audio_codec(
-            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_BCLK,
-            AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
+        static NoAudioCodecDuplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+                                              AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,
+                                              AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
         return &audio_codec;
     }
 
     virtual Display* GetDisplay() override { return &display_; }
+
+    void OnNetworkConnected() override {
+        if (!startup_home_pending_) {
+            return;
+        }
+        startup_home_pending_ = false;
+        StudyController::GetInstance().ShowHome();
+    }
 };
 
 DECLARE_BOARD(StudyEpaper75Board);

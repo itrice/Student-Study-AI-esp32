@@ -27,6 +27,7 @@ constexpr int kPomodoroStepSecondsFull = 300;
 constexpr int kRetryDelayUs = 30LL * 1000 * 1000;
 // One dictation round takes the backend's daily limit.
 constexpr int kDictationMaxItems = 25;
+constexpr char kHomePageUrl[] = "/api/eink/dashboard";
 
 }  // namespace
 
@@ -239,6 +240,8 @@ void StudyController::NextDictation() { Enqueue(Command::kDictationNext); }
 void StudyController::RepeatDictation() { Enqueue(Command::kDictationRepeat); }
 
 void StudyController::StopDictation() { Enqueue(Command::kDictationStop); }
+
+void StudyController::ShowHome() { EnqueueText(Command::kStudyShowPage, kHomePageUrl); }
 
 void StudyController::ShowPageFromServer(const std::string& url) {
     EnqueueText(Command::kStudyShowPage, url);
@@ -619,7 +622,10 @@ void StudyController::Handle(CommandMessage& message) {
             server_page_url_ = url;
             server_page_etag_ = response_etag;
             if (sink_ != nullptr) {
-                sink_->ShowPage(frame_);
+                if (!sink_->ShowPage(frame_)) {
+                    ESP_LOGE(TAG, "server page %s could not be queued for display", url.c_str());
+                    break;
+                }
             }
             ESP_LOGI(TAG, "server page shown: %s", url.c_str());
             break;

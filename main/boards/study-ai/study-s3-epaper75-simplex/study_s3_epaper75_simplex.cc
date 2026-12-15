@@ -34,6 +34,7 @@ class StudyEpaper75SimplexBoard : public WifiBoard {
 private:
     Button boot_button_;
     Epaper75Display display_;
+    bool startup_home_pending_ = true;
 
     void InitializeDisplay() {
         display_.Initialize();
@@ -63,7 +64,7 @@ public:
         : boot_button_(BOOT_BUTTON_GPIO),
           display_(Epaper75Display::Pins{EPD_SPI_HOST, EPD_SPI_SCK_PIN, EPD_SPI_MOSI_PIN,
                                          EPD_SPI_CS_PIN, EPD_DC_PIN, EPD_RST_PIN, EPD_BUSY_PIN,
-                                         EPD_BUSY_ACTIVE_LOW != 0}) {
+                                         EPD_BUSY_ACTIVE_LOW != 0, true}) {
         InitializeDisplay();
         InitializeButtons();
 
@@ -81,6 +82,14 @@ public:
     }
 
     virtual Display* GetDisplay() override { return &display_; }
+
+    void OnNetworkConnected() override {
+        if (!startup_home_pending_) {
+            return;
+        }
+        startup_home_pending_ = false;
+        StudyController::GetInstance().ShowHome();
+    }
 };
 
 DECLARE_BOARD(StudyEpaper75SimplexBoard);

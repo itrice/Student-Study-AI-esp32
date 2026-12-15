@@ -25,6 +25,11 @@ constexpr uint8_t kCmdPartialIn = 0x91;
 constexpr uint8_t kCmdVcomAndDataInterval = 0x50;
 constexpr uint8_t kCmdTconSetting = 0x60;
 constexpr uint8_t kCmdResolution = 0x61;
+constexpr uint8_t kCmdLutVcom = 0x20;
+constexpr uint8_t kCmdLutWw = 0x21;
+constexpr uint8_t kCmdLutKw = 0x22;
+constexpr uint8_t kCmdLutWk = 0x23;
+constexpr uint8_t kCmdLutKk = 0x24;
 
 constexpr int kSpiClockHz = 20 * 1000 * 1000;
 constexpr int kBusyTimeoutMs = 20000;
@@ -48,6 +53,40 @@ const uint8_t kDigits[10][5] = {
 
 const uint8_t kGlyphColon[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
 const uint8_t kGlyphDash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
+
+// UC8179 waveform tables from the Good Display/Seeed_GFX driver that has
+// already refreshed this exact panel successfully. A Good Display panel without
+// an OTP waveform remains blank even though SPI, RESET and BUSY are all valid.
+const uint8_t kGoodDisplayLutVcom[42] = {
+    0x26, 0x0F, 0x18, 0x18, 0x14, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const uint8_t kGoodDisplayLutWw[42] = {
+    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01,
+    0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const uint8_t kGoodDisplayLutKw[42] = {
+    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01,
+    0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const uint8_t kGoodDisplayLutWk[42] = {
+    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01,
+    0x40, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const uint8_t kGoodDisplayLutKk[42] = {
+    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01,
+    0x40, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
 
 const uint8_t* GlyphFor(char c) {
     if (c >= '0' && c <= '9') {
@@ -230,6 +269,67 @@ void Epaper75Display::PanelInit() {
     SendData(0x22);
 }
 
+void Epaper75Display::InitGoodDisplayPanel() {
+    // This is the known-good Seeed_GFX UC8179 fast-initialization sequence for
+    // the Good Display 7.5" panel. Keep every command/value in the same order.
+    SendCommand(kCmdPowerSetting);
+    SendData(0x07);
+    SendData(0x17);
+    SendData(0x3F);
+    SendData(0x3F);
+    SendData(0x09);
+
+    SendCommand(0x30);
+    SendData(0x06);
+    SendCommand(0x82);
+    SendData(0x16);
+
+    SendCommand(kCmdBoosterSoftStart);
+    SendData(0x17);
+    SendData(0x17);
+    SendData(0x28);
+    SendData(0x17);
+
+    SendCommand(kCmdPowerOn);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    WaitBusy("good-display power on");
+
+    SendCommand(kCmdPanelSetting);
+    SendData(0x3F);
+
+    SendCommand(kCmdResolution);
+    SendData(0x03);
+    SendData(0x20);
+    SendData(0x01);
+    SendData(0xE0);
+
+    SendCommand(kCmdVcomAndDataInterval);
+    SendData(0x10);
+    SendData(0x07);
+
+    LoadGoodDisplayLut();
+    ESP_LOGI(TAG, "Good Display LUT waveform loaded");
+}
+
+void Epaper75Display::LoadGoodDisplayLut() {
+    const struct {
+        uint8_t command;
+        const uint8_t* data;
+    } tables[] = {
+        {kCmdLutVcom, kGoodDisplayLutVcom},
+        {kCmdLutWw, kGoodDisplayLutWw},
+        {kCmdLutKw, kGoodDisplayLutKw},
+        {kCmdLutWk, kGoodDisplayLutWk},
+        {kCmdLutKk, kGoodDisplayLutKk},
+    };
+    for (const auto& table : tables) {
+        SendCommand(table.command);
+        for (size_t i = 0; i < 42; ++i) {
+            SendData(table.data[i]);
+        }
+    }
+}
+
 void Epaper75Display::SendCommand(uint8_t command) {
     gpio_set_level(pins_.dc, 0);
     gpio_set_level(pins_.cs, 0);
@@ -281,31 +381,30 @@ void Epaper75Display::WaitBusy(const char* stage) {
             return;
         }
     }
+    ESP_LOGI(TAG, "%s: BUSY released after %d ms", stage, waited_ms);
 }
 
 void Epaper75Display::PushFrame(const uint8_t* frame) {
-    // 0x10 keeps the current frame, 0x13 the next one. The two RAM windows use
-    // opposite polarity, so the second transfer is inverted.
+    // Seeed_GFX's EPaper::update() wakes a sleeping UC8179 with a reset plus
+    // fast initialization before every frame. This is required by the Good
+    // Display variant even though it uses the same controller family.
+    if (pins_.use_good_display_lut) {
+        HardReset();
+        InitGoodDisplayPanel();
+    }
+
+    // Match the waveform used by the known-good Good Display/Seeed_GFX driver:
+    // both RAM windows receive the same 0=black, 1=white frame.
     SendCommand(kCmdDataStartTransmission1);
     SendBytes(frame, kFrameBytes);
 
     SendCommand(kCmdDataStartTransmission2);
-    size_t offset = 0;
-    while (offset < kFrameBytes) {
-        size_t chunk = kFrameBytes - offset;
-        if (chunk > sizeof(scratch_)) {
-            chunk = sizeof(scratch_);
-        }
-        for (size_t i = 0; i < chunk; i++) {
-            scratch_[i] = static_cast<uint8_t>(~frame[offset + i]);
-        }
-        SendBytes(scratch_, chunk);
-        offset += chunk;
-    }
+    SendBytes(frame, kFrameBytes);
 
     SendCommand(kCmdDisplayRefresh);
     vTaskDelay(pdMS_TO_TICKS(100));
     WaitBusy("refresh");
+    ESP_LOGI(TAG, "full refresh complete");
 }
 
 void Epaper75Display::FillFrame(uint8_t value) {

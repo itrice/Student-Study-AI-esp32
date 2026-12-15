@@ -162,7 +162,7 @@ bool StudyClient::FetchQueue(int limit, StudyQueue& out, std::string& error) {
 
     int index = 0;
     const cJSON* item = nullptr;
-    cJSON_ArrayForEach(item, items) {
+    cJSON_ArrayForEach (item, items) {
         if (static_cast<int>(out.items.size()) >= limit) {
             break;
         }
@@ -207,8 +207,8 @@ bool StudyClient::FetchQueue(int limit, StudyQueue& out, std::string& error) {
     return true;
 }
 
-int StudyClient::FetchPage(const std::string& path_or_url, const std::string& etag,
-                           uint8_t* frame, std::string& response_etag, std::string& error) {
+int StudyClient::FetchPage(const std::string& path_or_url, const std::string& etag, uint8_t* frame,
+                           std::string& response_etag, std::string& error) {
     if (frame == nullptr) {
         error = "null page buffer";
         return -1;
@@ -228,6 +228,10 @@ int StudyClient::FetchPage(const std::string& path_or_url, const std::string& et
         error = "http client init failed";
         return -1;
     }
+    // Vocab pages have a browser-facing route at the same path. The backend
+    // selects the 800x480 1bpp body only when the client explicitly asks for
+    // binary data; without this header it returns the frontend HTML shell.
+    esp_http_client_set_header(client, "Accept", "application/octet-stream");
     if (!etag.empty()) {
         esp_http_client_set_header(client, "If-None-Match", etag.c_str());
     }
@@ -359,7 +363,7 @@ bool StudyClient::FetchDictation(const std::string& subject, const std::string& 
     }
 
     const cJSON* item = nullptr;
-    cJSON_ArrayForEach(item, items) {
+    cJSON_ArrayForEach (item, items) {
         if (static_cast<int>(out.size()) >= limit) {
             break;
         }
@@ -386,6 +390,5 @@ bool StudyClient::FetchDictation(const std::string& subject, const std::string& 
 }
 
 std::string StudyClient::DictationAudioUrl(const std::string& subject, int item_id) const {
-    return Resolve("/api/eink/audio?subject=" + subject +
-                   "&id=" + std::to_string(item_id));
+    return Resolve("/api/eink/audio?subject=" + subject + "&id=" + std::to_string(item_id));
 }

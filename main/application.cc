@@ -342,6 +342,7 @@ void Application::HandleNetworkConnectedEvent() {
     // Update the status bar immediately to show the network state
     auto display = Board::GetInstance().GetDisplay();
     display->UpdateStatusBar(true);
+    Board::GetInstance().OnNetworkConnected();
 }
 
 void Application::HandleNetworkDisconnectedEvent() {

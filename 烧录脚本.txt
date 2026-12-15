@@ -1,0 +1,1 @@
+.\scripts\flash_study_firmware.ps1 -Firmware '\\192.168.1.66\Extend\WorkingExtend\esp32-bin\study-ai-study-epaper-75-simplex_v0.1.0.202612130011_merged.bin' -AppOnly -No -Port 'COM7'

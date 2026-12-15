@@ -26,6 +26,7 @@ class StudyE1001Board : public WifiBoard {
 private:
     Button boot_button_;
     Epaper75Display display_;
+    bool startup_home_pending_ = true;
 
     void InitializeMicPower() {
         gpio_config_t config = {};
@@ -71,14 +72,22 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecSimplexPdm audio_codec(
-            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_SPK_BCLK_PIN,
-            AUDIO_I2S_SPK_WS_PIN, AUDIO_I2S_SPK_DOUT_PIN, AUDIO_PDM_MIC_CLK_PIN,
-            AUDIO_PDM_MIC_DIN_PIN);
+        static NoAudioCodecSimplexPdm audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+                                                  AUDIO_I2S_SPK_BCLK_PIN, AUDIO_I2S_SPK_WS_PIN,
+                                                  AUDIO_I2S_SPK_DOUT_PIN, AUDIO_PDM_MIC_CLK_PIN,
+                                                  AUDIO_PDM_MIC_DIN_PIN);
         return &audio_codec;
     }
 
     virtual Display* GetDisplay() override { return &display_; }
+
+    void OnNetworkConnected() override {
+        if (!startup_home_pending_) {
+            return;
+        }
+        startup_home_pending_ = false;
+        StudyController::GetInstance().ShowHome();
+    }
 };
 
 DECLARE_BOARD(StudyE1001Board);

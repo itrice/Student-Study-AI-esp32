@@ -58,6 +58,7 @@ _SUBJECT_WORDS = (
 _UNSUPPORTED_HINT = "现在只支持语文听写、英语听写和数学作业，你想做哪一个？"
 
 START_WORDS = ("开始学习", "开始听写", "开始作业", "开始上课")
+HOME_COMMANDS = ("显示首页", "回到首页", "返回首页", "打开首页", "看首页", "首页")
 
 DICTATION_COMMANDS = (
     (("听写完成", "听写结束", "结束听写", "写完了", "完成听写", "不听了"), "finish"),
@@ -542,6 +543,19 @@ async def _end_session(conn, speech=None):
         await _speak_text(conn, speech)
 
 
+async def _show_home(conn):
+    """Leave any active session and render the backend dashboard on the panel."""
+    state = getattr(conn, "study_state", "chat")
+    conn.study_token = getattr(conn, "study_token", 0) + 1
+    _cancel_tasks(conn)
+    _reset_state(conn)
+    _fire_device_tool(conn, "self.study.set_mode", {"active": False})
+    _fire_device_tool(conn, "self.study.status_text", {"text": ""})
+    _fire_device_tool(conn, "self.study.show_page", {"url": "/api/eink/dashboard"})
+    conn.logger.bind(tag=TAG).info(f"学习模式：显示首页（原状态 {state}）")
+    await _speak_text(conn, "好的，已显示首页")
+
+
 async def _ask_subject(conn):
     _cancel_tasks(conn)
     conn.study_state = "menu"
@@ -599,6 +613,11 @@ async def handle_study_command(conn, text):
         return False
 
     state = getattr(conn, "study_state", "chat")
+
+    # Home is a global command: it works from chat, menu, dictation and math.
+    if any(word in normalized for word in HOME_COMMANDS):
+        await _show_home(conn)
+        return True
 
     # 菜单状态：只认科目，未识别就重复提示（不返回聊天）
     if state == "menu":
