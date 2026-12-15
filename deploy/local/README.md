@@ -14,6 +14,8 @@
 | `receiveAudioHandle.py` | 上游同名文件的补丁版，在 `startToChat` 里插入闸门 |
 | `../../k3s/xiaozhi-server/plugins/get_homework.py` | 作业查询工具（与 k3s 共用同一份源码，只用 subPath 挂进 `plugins_func/functions/`）：问"今天还有哪些任务"时读学习后端 `/api/home/summary`，用 `Action.RESPONSE` 直接播报数字。`Intent.function_call.functions` 必须列出它，且该列表是**整体替换**上游默认值，所以默认五个插件也要一起写；`docker-compose.yml` 里的 `HOMEWORK_API_BASE` 必须指向 PRD（插件默认值 `10.43.215.87` 只在集群内可达） |
 | `tools/study_gate_sim.py` | 不连设备的闸门回归测试（假 conn + 真后端） |
+| `play_music_local.py` | 替代上游 `play_music`（同名挂载进 `plugins_func/functions/`）：按**歌名**而非相对路径匹配（子目录里的歌也能点名播到），新增 `stop_music`；`music_dir` 是扁平链接库，`english_dir` 是英语绘本音频 |
+| `tools/build_music_library.py` | 扫描 `F:\音乐`，生成扁平符号链接库 `music/`（去重、修复 GBK 乱码、跳过加密/缓存/录音），见「本地音乐」 |
 | `systemd/mount-extend.sh` + `systemd/mnt-extend.service` | 开机把共享盘挂到 `/mnt/extend`（源码；安装到 `/usr/local/sbin` 与 `/etc/systemd/system`，见「共享盘挂载」） |
 | `models/SenseVoiceSmall/` | FunASR 权重（在 `deploy/local/models/`，3 个文件单独挂载） |
 
@@ -133,6 +135,47 @@ curl -X POST http://192.168.1.111:8003/xiaozhi/ota/ \
   -H "Client-Id: 11111111-2222-4333-8444-555555555555" \
   -H "Content-Type: application/json" -d '{"version":2}'
 ```
+
+## 本地音乐与英语音频
+
+设备上说"播放卓玛""听 Where Is Cub"即可。音频不进固件，全部由服务端读本地文件、
+用 ffmpeg 转 Opus 推给设备。
+
+**目录来源**
+
+| 来源 | 用途 | 挂载 |
+|---|---|---|
+| `F:\音乐`（`/mnt/f/音乐`） | 孩子/家庭音乐库 | 只读挂到容器同路径 `/mnt/f/音乐`（符号链接必须能在容器里解析） |
+| `/mnt/extend/安子牛/English` | 英语绘本/RAZ 音频 | 只读挂到 `/mnt/english` |
+| `xiaozhi-server/music/` | **扁平链接库**，插件实际扫描的目录 | 覆盖容器 `./music` |
+
+**为什么要扁平链接库**：上游 `play_music` 拿用户说的名字和**相对路径**比。歌在
+`网易云音乐/乌兰托娅 - 卓玛.mp3` 时，"卓玛" 的相似度只有 0.24，低于 0.4 阈值，
+结果就是随机播一首或念错名字。`tools/build_music_library.py` 把可播放的歌
+做成一层的符号链接（`music/乌兰托娅 - 卓玛.mp3 -> /mnt/f/音乐/...`），
+顺带：去重（同名优先网易云，其次 QQ 音乐，最后根目录）、修复 GBK 乱码文件名
+（`°®¾Í°®ÁË` → `爱就爱了`）、跳过 QQ/网易缓存（hashed-name）、加密格式
+（`.uc`/`.qmc3`/`.mgg`）、iTunes Voice Memos 和 ffprobe 解不出的文件。
+
+```bash
+# F: 盘在 WSL 里挂载后（/mnt/f），任何机器上执行：
+python3 deploy/local/xiaozhi-server/tools/build_music_library.py
+# 结果：132 首（去重后）+ 内置 3 首；清单见 music-library.json
+```
+
+新增歌曲后重跑该脚本即可，不用重启容器（索引 300 秒自动刷新）。
+
+**插件**：`play_music_local.py` 以同名挂载覆盖上游 `play_music`，按标题/歌手匹配
+（`卓玛` → 1.00，`乌兰托娅` → 0.80 歌手匹配，`播放一首童话镇` → 0.94），
+低于 0.55 视为没找到，会念 5 个候选让孩子挑；另注册 `stop_music`。
+上游 `intent_llm` 依赖的 `initialize_music_handler` 保留了兼容实现。
+
+**注意**：
+
+- `play_music_local.py` 是 bind mount 的单文件，`docker cp` 进去会报
+  `device or resource busy`；改完文件 `docker restart` 或重新 `up -d --force-recreate`。
+- 共享盘（`/mnt/extend`）没挂上时，英语音频目录会是空的，先查 `mnt-extend.service`。
+- 播放依赖固件进入 speaking 状态；学习模式里不要用音乐，闸门会拦下非听写命令。
 
 ## 学习模式行为（服务端）
 
