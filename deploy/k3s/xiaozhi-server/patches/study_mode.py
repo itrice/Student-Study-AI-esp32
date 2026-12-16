@@ -58,7 +58,10 @@ _SUBJECT_WORDS = (
 _UNSUPPORTED_HINT = "现在只支持语文听写、英语听写和数学作业，你想做哪一个？"
 
 START_WORDS = ("开始学习", "开始听写", "开始作业", "开始上课")
-HOME_COMMANDS = ("显示首页", "回到首页", "返回首页", "打开首页", "看首页", "首页")
+HOME_COMMANDS = (
+    "显示首页", "回到首页", "返回首页", "打开首页", "看首页", "首页",
+    "显示主页", "回到主页", "返回主页", "打开主页", "看主页", "主页",
+)
 
 DICTATION_COMMANDS = (
     (("听写完成", "听写结束", "结束听写", "写完了", "完成听写", "不听了"), "finish"),
@@ -538,12 +541,13 @@ async def _end_session(conn, speech=None):
     _reset_state(conn)
     _fire_device_tool(conn, "self.study.set_mode", {"active": False})
     _fire_device_tool(conn, "self.study.status_text", {"text": ""})
+    _fire_device_tool(conn, "self.study.show_page", {"url": "/api/eink/dashboard"})
     conn.logger.bind(tag=TAG).info(f"学习模式：结束（原状态 {state}）")
     if speech:
         await _speak_text(conn, speech)
 
 
-async def _show_home(conn):
+async def _show_home(conn, speech="好的，已显示首页"):
     """Leave any active session and render the backend dashboard on the panel."""
     state = getattr(conn, "study_state", "chat")
     conn.study_token = getattr(conn, "study_token", 0) + 1
@@ -553,7 +557,8 @@ async def _show_home(conn):
     _fire_device_tool(conn, "self.study.status_text", {"text": ""})
     _fire_device_tool(conn, "self.study.show_page", {"url": "/api/eink/dashboard"})
     conn.logger.bind(tag=TAG).info(f"学习模式：显示首页（原状态 {state}）")
-    await _speak_text(conn, "好的，已显示首页")
+    if speech:
+        await _speak_text(conn, speech)
 
 
 async def _ask_subject(conn):
@@ -627,8 +632,7 @@ async def handle_study_command(conn, text):
         if _match_command(DICTATION_COMMANDS, normalized) in ("exit", "finish") or any(
             word in normalized for word in ("结束学习", "退出学习", "不学了")
         ):
-            _reset_state(conn)
-            await _speak_text(conn, "已退出学习")
+            await _end_session(conn, "已退出学习")
             return True
         subject = _detect_subject(normalized)
         if subject == "math":
@@ -722,8 +726,7 @@ async def handle_study_command(conn, text):
     # 不在学习状态时说“结束学习”：这是一句明确的意图，不该交给大模型
     # （模型曾把它当工具名念出来，孩子听到的就是“self_study_stop{}”）。
     if any(word in normalized for word in ("结束学习", "退出学习", "不学了", "不想学了")):
-        _reset_state(conn)
-        await _speak_text(conn, "好的，休息一下吧")
+        await _show_home(conn, "好的，休息一下吧")
         return True
 
     subject = None
