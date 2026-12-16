@@ -15,3 +15,4 @@ xiaozhi-server/data/.wakeup_words.yaml
 # Rebuild with xiaozhi-server/tools/build_music_library.py.
 xiaozhi-server/music/
 xiaozhi-server/music-library.json
+xiaozhi-server/tmp/story-progress.json

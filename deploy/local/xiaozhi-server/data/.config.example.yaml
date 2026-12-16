@@ -30,6 +30,8 @@ Intent:
       - get_news_from_newsnow
       - play_music
       - stop_music
+      - play_story
+      - stop_story
       - get_homework
 
 # 本地音乐插件（play_music_local.py，替代上游 play_music）：
@@ -44,6 +46,11 @@ plugins:
     api_host: ""  # 形如 abcxyz.re.qweatherapi.com
     api_key: ""   # 填自己的和风天气 API KEY
     default_location: "广州"
+  # 本地故事插件（play_story_local.py）：每个一级目录是一个系列，
+  # 文件名里的集数（001…/3 01…/第五部01…/第86集…）决定顺序与“接着讲”。
+  play_story:
+    story_dir: "/mnt/story"
+    refresh_time: 300
   play_music:
     music_dir: "./music"
     english_dir: "/mnt/english"

@@ -16,6 +16,8 @@
 | `tools/study_gate_sim.py` | 不连设备的闸门回归测试（假 conn + 真后端） |
 | `play_music_local.py` | 替代上游 `play_music`（同名挂载进 `plugins_func/functions/`）：按**歌名**而非相对路径匹配（子目录里的歌也能点名播到），新增 `stop_music`；`music_dir` 是扁平链接库，`english_dir` 是英语绘本音频 |
 | `tools/build_music_library.py` | 扫描 `F:\音乐`，生成扁平符号链接库 `music/`（去重、修复 GBK 乱码、跳过加密/缓存/录音），见「本地音乐」 |
+| `play_story_local.py` | 中文故事插件（挂成 `play_story.py`）：按系列+集数匹配，支持"接着讲/上一个"，进度存 `tmp/story-progress.json`，见「本地故事」 |
+| `tools/story_lib_sim.py` | 故事库离线测试：真实目录扫描、分集顺序、标题/续播选集断言 |
 | `systemd/mount-extend.sh` + `systemd/mnt-extend.service` | 开机把共享盘挂到 `/mnt/extend`（源码；安装到 `/usr/local/sbin` 与 `/etc/systemd/system`，见「共享盘挂载」） |
 | `models/SenseVoiceSmall/` | FunASR 权重（在 `deploy/local/models/`，3 个文件单独挂载） |
 
@@ -176,6 +178,37 @@ python3 deploy/local/xiaozhi-server/tools/build_music_library.py
   `device or resource busy`；改完文件 `docker restart` 或重新 `up -d --force-recreate`。
 - 共享盘（`/mnt/extend`）没挂上时，英语音频目录会是空的，先查 `mnt-extend.service`。
 - 播放依赖固件进入 speaking 状态；学习模式里不要用音乐，闸门会拦下非听写命令。
+
+## 本地故事
+
+孩子说“讲个故事”“我想听西游记”“讲西游记第三十六集”“三打白骨精”“接着讲”
+“上一个”“别讲了”，服务端读本地音频、转 Opus 推给设备。
+
+**目录**
+
+| 来源 | 挂载 |
+|---|---|
+| `/mnt/extend/安子牛/安子牛学习资料/中文故事` | 只读挂到容器 `/mnt/story` |
+
+当前库里有两个系列（2026-12-16）：
+
+| 系列 | 集数 | 文件命名 |
+|---|---|---|
+| 西游记 | 134 | `001石猴出世.mp3`、`3 01黑水河底.mp3`、`第五部01：狮驼岭上狮驼洞.mp3` |
+| 声律启蒙 | 89 | `凯叔·声律启蒙001·一东①.mp3`、`第86集：…十四盐②.mp3` |
+
+**分集与续播**：每个一级目录是一个系列；文件名里的集数被解析成
+`(部, 集)` 并重排成**连续序号**（西游记五部首尾相接 1–134），这也是播报里的
+“第 N 集”。`(1)`/`(2)` 下载副本和 `00精彩预告` 会被跳过。进度按设备 ID
+存 `tmp/story-progress.json`，所以断线、重启都接着上次往下走；
+读到最后一集会回到第 1 集。
+
+**插件**：`play_story_local.py` 挂成 `play_story.py`，注册 `play_story` /
+`stop_story`。匹配顺序是「明确标题 > 系列名 > 集数 > 书签续播 > 最大系列第一集」，
+所以“三打白骨精”不会因为含“西游记”而变成“继续西游记”。
+
+**验证**：`python3 tools/story_lib_sim.py` 用真实故事目录跑扫描/选集断言
+（不依赖服务端运行）。
 
 ## 学习模式行为（服务端）
 
