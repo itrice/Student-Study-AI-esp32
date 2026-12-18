@@ -40,7 +40,7 @@ python scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 `
 - 数据源：`GET {base_url}/api/home/summary`，一次拿到三科的 `due` / `reviewedToday`。
 - 返回：`Action.RESPONSE` 直接把中文句子送 TTS，**不经过大模型改写**，保证数字准确。
 - 默认 `base_url` 是学习服务的集群内 ClusterIP `http://10.43.215.87`
-  （`student-study-ai-agent-frontend-dev` 命名空间的 Service，端口 80）。
+  （`xiaoan-dev` 命名空间的 Service，端口 80）。
 - 想换地址或超时，在 `data/.config.yaml` 里加：
 
   ```yaml
