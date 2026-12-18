@@ -14,7 +14,7 @@
                     ESP32-S3（study-tft-18）
                                  ▼
                     ┌──────────────────────────────┐
-   ② 学习内容 ─────▶│ 学习后端 (student-study-ai-agent, prod) │
+   ② 学习内容 ─────▶│ 学习后端 (xiaoan-backend, prod) │
    队列/整页/听写/音频 │ 192.168.1.66:3000           │
                     └──────────────────────────────┘
 ```
@@ -56,7 +56,7 @@ OTA 响应示例（2026-12-14 实测）：
 
 ### 为什么是 3000 这个地址
 
-`:3000` 是 `student-study-ai-agent`（prod）后端 Service 的 LoadBalancer，
+`:3000` 是 `xiaoan-backend`（prod）后端 Service 的 LoadBalancer，
 由 `deploy/k3s/study-backend/backend-lb-3000-patch.json` 把该 Service 的
 端口暴露到节点 IP。集群重建后要重新应用这个 patch，否则设备内容链路会断。
 
@@ -64,7 +64,7 @@ OTA 响应示例（2026-12-14 实测）：
 |---|---|
 | **`http://192.168.1.66:3000`（后端 LoadBalancer）** | ✅ 后端直连，少一跳，已验证队列、整页与音频 |
 | `http://192.168.1.66:3001` | ❌ **dev 数据集**（不同数据、语文听写队列为空），只能用于对照排障，设备不能指这里 |
-| `http://student-study-ai-agent-dev.home.arpa` | ❌ 该域名靠 **Windows hosts 文件**解析，ESP32 解析不了 |
+| `http://xiaoan-backend-dev.home.arpa` | ❌ 该域名靠 **Windows hosts 文件**解析，ESP32 解析不了 |
 | `http://192.168.1.66:8080`（prod 前端） | ⚠️ 能代理到 prod 后端（实测队列/音频均 200），但多一跳 nginx，没有额外收益 |
 
 历史方案（已废弃）：曾把 dev 前端/后端 Service 改成 NodePort `30081`/`30082`，
